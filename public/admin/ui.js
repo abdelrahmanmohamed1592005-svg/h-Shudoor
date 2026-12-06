@@ -86,7 +86,7 @@ export async function leaflet() {
 export async function makeMap(el, center = [30.05, 31.35], zoom = 11) {
   const L = await leaflet();
   const map = L.map(el, { scrollWheelZoom: false }).setView(center, zoom);
-  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap', referrerPolicy: 'strict-origin-when-cross-origin' }).addTo(map);
+  L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png', { maxZoom: 20, subdomains: 'abcd', attribution: '© OpenStreetMap contributors © CARTO', referrerPolicy: 'strict-origin-when-cross-origin' }).addTo(map);
   setTimeout(() => map.invalidateSize(), 200);
   return { L, map };
 }

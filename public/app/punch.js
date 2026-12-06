@@ -62,7 +62,7 @@ export function startPunch({ shift, kind, requireSelfie, extra = {} }) {
         const Lf = await leaflet();
         const first = locs[0];
         map = Lf.map($('#pmap', stage), { zoomControl: false, attributionControl: true }).setView(first ? [first.lat, first.lng] : [30.04, 31.23], first ? 16 : 11);
-        Lf.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap', referrerPolicy: 'strict-origin-when-cross-origin' }).addTo(map);
+        Lf.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png', { maxZoom: 20, subdomains: 'abcd', attribution: '© OpenStreetMap contributors © CARTO', referrerPolicy: 'strict-origin-when-cross-origin' }).addTo(map);
         for (const l of locs) Lf.circle([l.lat, l.lng], { radius: l.radius_m, color: '#0a95ff', fillOpacity: 0.12, weight: 2 }).addTo(map).bindTooltip(l.name);
         let me = null, acc = null;
         setTimeout(() => map?.invalidateSize(), 250);
