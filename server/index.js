@@ -56,7 +56,7 @@ function createApp() {
         'default-src': ["'self'"],
         'script-src': ["'self'"],
         'style-src': ["'self'", "'unsafe-inline'"],
-        'img-src': ["'self'", 'data:', 'blob:', 'https://*.basemaps.cartocdn.com'],
+        'img-src': ["'self'", 'data:', 'blob:', 'https://server.arcgisonline.com', 'https://tile.openstreetmap.org'],
         'media-src': ["'self'", 'blob:'],
         'connect-src': ["'self'"],
         'font-src': ["'self'", 'data:'],

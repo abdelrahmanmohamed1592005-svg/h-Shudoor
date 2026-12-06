@@ -1,6 +1,7 @@
 // Admin UI building blocks: tables, form modals, charts, maps.
 import { html, raw, t, modal, formData, toast, $, esc } from '/shared/core.js';
 import { icon } from '/shared/icons.js';
+import { addBaseMap } from '/shared/map.js';
 
 export const avatar = (u, cls = 'sm') => html`<div class="avatar ${cls}" style="background:${u.avatar_color || '#8e44ad'}">${String(u.name || u.assignee || '?').trim().replace(/^م\.\s*/, '').charAt(0).toUpperCase()}</div>`;
 export const person = (u, sub) => html`<div class="row gap-s person">${avatar(u)}<div class="grow"><div class="bold ellipsis">${u.name || u.assignee}</div>${sub ? html`<div class="tiny muted ellipsis">${sub}</div>` : ''}</div></div>`;
@@ -86,7 +87,7 @@ export async function leaflet() {
 export async function makeMap(el, center = [30.05, 31.35], zoom = 11) {
   const L = await leaflet();
   const map = L.map(el, { scrollWheelZoom: false }).setView(center, zoom);
-  L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png', { maxZoom: 20, subdomains: 'abcd', attribution: '© OpenStreetMap contributors © CARTO', referrerPolicy: 'strict-origin-when-cross-origin' }).addTo(map);
+  addBaseMap(L, map, { satellite: true, labels: { street: t('Map'), satellite: t('Satellite') } });
   setTimeout(() => map.invalidateSize(), 200);
   return { L, map };
 }

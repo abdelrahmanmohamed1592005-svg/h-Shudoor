@@ -1,6 +1,7 @@
 // Sign-in / sign-out flow: 1) live GPS fix checked against every allowed work place on a map, 2) live camera selfie, 3) submit with a one-time nonce.
 import { html, api, t, mount, modal, toast, $, deviceId, fmtTime } from '/shared/core.js';
 import { icon } from '/shared/icons.js';
+import { addBaseMap } from '/shared/map.js';
 
 let L; // Leaflet, lazy-loaded
 async function leaflet() {
@@ -62,7 +63,7 @@ export function startPunch({ shift, kind, requireSelfie, extra = {} }) {
         const Lf = await leaflet();
         const first = locs[0];
         map = Lf.map($('#pmap', stage), { zoomControl: false, attributionControl: true }).setView(first ? [first.lat, first.lng] : [30.04, 31.23], first ? 16 : 11);
-        Lf.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png', { maxZoom: 20, subdomains: 'abcd', attribution: '© OpenStreetMap contributors © CARTO', referrerPolicy: 'strict-origin-when-cross-origin' }).addTo(map);
+        addBaseMap(Lf, map);
         for (const l of locs) Lf.circle([l.lat, l.lng], { radius: l.radius_m, color: '#0a95ff', fillOpacity: 0.12, weight: 2 }).addTo(map).bindTooltip(l.name);
         let me = null, acc = null;
         setTimeout(() => map?.invalidateSize(), 250);
