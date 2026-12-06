@@ -25,11 +25,15 @@ async function preview(user, lastDay, extra = 0) {
     leaveDays += left; leaveLines.push({ code: lt.code, entitled: b.entitled, earned: r2(earned), used: b.used, left });
   }
   leaveDays = r2(leaveDays);
+  // Company rule: unused leave is paid only to someone who completes their last month.
+  const monthEnd = T.monthBounds(lastDay.slice(0, 7)).to;
+  const fullMonth = lastDay === monthEnd;
+  if (!fullMonth) leaveDays = 0;
   const loans = await db.all("SELECT id, principal, paid_amount FROM loans WHERE user_id = ? AND status = 'active'", user.id);
   const loanBalance = r2(loans.reduce((s, l) => s + (l.principal - l.paid_amount), 0));
   const leaveAmount = r2(leaveDays * dayRate);
   return {
-    last_day: lastDay, day_rate: r2(dayRate), leave_days: leaveDays, leave_amount: leaveAmount, leave_lines: leaveLines,
+    last_day: lastDay, full_month: fullMonth, day_rate: r2(dayRate), leave_days: leaveDays, leave_amount: leaveAmount, leave_lines: leaveLines,
     loan_balance: loanBalance, loans, other_amount: r2(extra), net: r2(leaveAmount + extra - loanBalance),
     note: 'The final month salary itself is calculated by the normal payroll run (worked days up to the last day).',
   };

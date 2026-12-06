@@ -449,6 +449,7 @@ export async function employee({ outlet, params }) {
           const p = await api(`/admin/employees/${u.id}/settlement`, { query: { last_day: f.last_day.value, other_amount: f.other_amount.value || 0 } });
           const line = (l, v, neg) => html`<div class="row between line"><span>${l}</span><b class="${neg ? 'bad' : ''}">${neg ? '- ' : ''}${fmtMoney(v, cur())}</b></div>`;
           mount($('#prev', m.el), html`${line(`${t('Unused leave')} (${p.leave_days} ${t('days')} x ${fmtMoney(p.day_rate, cur())})`, p.leave_amount)}
+            ${p.full_month ? '' : html`<p class="tiny muted">${t('No leave balance is paid: the last month is not complete.')}</p>`}
             ${line(t('Other dues'), p.other_amount)}${line(t('Outstanding advances'), p.loan_balance, true)}
             <div class="row between line"><b>${t('Settlement net')}</b><b>${fmtMoney(p.net, cur())}</b></div><p class="tiny muted">${t('The final month salary is calculated by the normal payroll run.')}</p>`);
         } catch (e) { mount($('#prev', m.el), html`<span class="bad">${e.message}</span>`); }

@@ -743,3 +743,12 @@ test('a shift must have a work place, and nobody signs in from anywhere', async 
   r = await c.post('/attendance/check-in', { schedule_id: sid, nonce, device_id: 'dev_omar_phone_0000000009', ...BADR, accuracy: 15, selfie: jpeg() });
   assert.equal(r.body.error, 'no_location', JSON.stringify(r.body));
 });
+
+test('unused leave is paid in a settlement only when the last month is complete', async () => {
+  const hr = await login('hr@hudoor.local');
+  const id = await uid('nour@hudoor.local');
+  const mid = (await hr.get(`/admin/employees/${id}/settlement?last_day=2027-11-15`)).body;
+  assert.equal(mid.full_month, false); assert.equal(mid.leave_days, 0); assert.equal(mid.leave_amount, 0);
+  const end = (await hr.get(`/admin/employees/${id}/settlement?last_day=2027-11-30`)).body;
+  assert.equal(end.full_month, true); assert.ok(end.leave_days > 0, JSON.stringify(end));
+});
