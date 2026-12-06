@@ -20,7 +20,8 @@
   "functions": {
     "api/index.js": {
       "maxDuration": 30,
-      "memory": 1024
+      "memory": 1024,
+      "excludeFiles": "{public/**,node_modules/@fontsource/**,node_modules/leaflet/**,tests/**,data/**}"
     }
   },
   "crons": [
