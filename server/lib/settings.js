@@ -2,7 +2,7 @@
 const db = require('../db');
 
 const DEFAULTS = {
-  company: { name: 'Hudoor', name_ar: 'حضور', logo_text: 'H', currency: 'EGP' },
+  company: { name: 'H&S(HR)', name_ar: 'H&S(HR)', logo_text: 'H&S', currency: 'EGP' },
   timezone: 'Africa/Cairo',
   attendance: {
     require_selfie_in: true,

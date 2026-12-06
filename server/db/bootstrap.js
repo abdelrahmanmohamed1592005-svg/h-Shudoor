@@ -24,7 +24,7 @@ module.exports = async function bootstrap() {
     await db.run(`INSERT INTO users(emp_code, name, email, password_hash, role, title, must_change_password)
       VALUES ('DEV-001', 'System Developer', ?, ?, 'developer', 'Developer', ?)`, config.bootstrapDevEmail, hashPassword(pw), generated ? 1 : 0);
     if (!config.isTest) {
-      console.log('\n=== Hudoor first run ===');
+      console.log('\n=== H&S(HR) first run ===');
       console.log(`Developer account: ${config.bootstrapDevEmail}`);
       if (generated) console.log(`Temporary password: ${pw}   (you will be asked to change it)`);
       console.log('========================\n');

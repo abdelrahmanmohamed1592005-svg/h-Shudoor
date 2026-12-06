@@ -2,7 +2,7 @@
   "name": "hudoor",
   "version": "1.0.0",
   "private": true,
-  "description": "Hudoor — HR, attendance (GPS + selfie), requests and payroll. Node/Express + PostgreSQL (Supabase), deployable on Vercel.",
+  "description": "H&S(HR) — HR, attendance (GPS + selfie), requests and payroll. Node/Express + PostgreSQL (Supabase), deployable on Vercel.",
   "main": "server/index.js",
   "type": "commonjs",
   "engines": {

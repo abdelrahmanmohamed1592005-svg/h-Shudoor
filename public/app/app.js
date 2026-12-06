@@ -31,11 +31,11 @@ onApi('pwchange', () => renderChangePassword(true));
 // ---------------------------------------------------------------- auth screens
 function renderLogin() {
   mount(root, html`<main class="auth">
-    <div class="auth-hero"><div class="logo-badge">H</div><h1>Hudoor</h1><p>${t('Sign in to continue')}</p></div>
+    <div class="auth-hero"><div class="logo-badge">${COMPANY?.logo_text || 'H&S'}</div><h1>${COMPANY?.name || 'H&S(HR)'}</h1><p>${t('Sign in to continue')}</p></div>
     <form class="card auth-card" id="login" autocomplete="on">
       <label class="field"><span>${t('Email or employee code')}</span><input class="input" name="email" autocomplete="username" required dir="ltr"></label>
       <label class="field"><span>${t('Password')}</span><input class="input" name="password" type="password" autocomplete="current-password" required dir="ltr"></label>
-      <button class="btn primary block lg" type="submit">${t('Sign In')}</button>
+      <button class="btn primary block lg" type="submit">${t('Log in')}</button>
       <button type="button" class="btn ghost block mt" id="lang">${icon('globe', 18)} ${getLang() === 'ar' ? 'English' : 'العربية'}</button>
     </form></main>`);
   $('#lang').onclick = () => { setLang(getLang() === 'ar' ? 'en' : 'ar'); renderLogin(); };

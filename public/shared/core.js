@@ -1,5 +1,5 @@
 import { MESSAGES, CODES } from './errors-ar.js';
-// Hudoor shared front-end core: safe templating, API client, router, i18n, UI helpers.
+// H&S(HR) shared front-end core: safe templating, API client, router, i18n, UI helpers.
 // Every interpolated value in html`` is HTML-escaped unless it is itself an html`` result.
 
 export class Safe { constructor(s) { this.s = s; } toString() { return this.s; } }

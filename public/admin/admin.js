@@ -39,7 +39,7 @@ const allowed = (spec) => spec === 'panel' ? can('panel') : spec === 'admin' ? i
 function shell() {
   mount(root, html`<div class="layout">
     <aside class="side" id="side">
-      <div class="brand"><div class="brand-logo">${S.company.logo_text || 'H'}</div><div><b>${getLang() === 'ar' ? S.company.name_ar || S.company.name : S.company.name}</b><small>${t('Admin panel')}</small></div></div>
+      <div class="brand"><div class="brand-logo">${S.company.logo_text || 'H&S'}</div><div><b>${getLang() === 'ar' ? S.company.name_ar || S.company.name : S.company.name}</b><small>${t('Admin panel')}</small></div></div>
       <nav>${NAV.filter(n => allowed(n[3])).map(([p, l, ic]) => html`<a href="#/${p}" data-nav="${p}">${icon(ic, 20)}<span>${t(l)}</span><em class="nav-count" data-count="${p}"></em></a>`)}</nav>
       <div class="side-foot">
         <a href="/app/" class="side-link">${icon('phone', 18)} ${t('Employee app')}</a>

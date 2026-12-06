@@ -1,6 +1,6 @@
 {
-  "name": "Hudoor — Attendance",
-  "short_name": "Hudoor",
+  "name": "H&S(HR)",
+  "short_name": "H&S(HR)",
   "start_url": "/app/",
   "scope": "/app/",
   "display": "standalone",

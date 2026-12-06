@@ -32,7 +32,7 @@ export default {
     'Take a selfie': 'التقط صورة سيلفي', 'Retake': 'إعادة', 'Capture': 'التقاط', 'Continue': 'متابعة',
     'Position your face inside the frame': 'ضع وجهك داخل الإطار', 'Location permission is required': 'يجب السماح بالوصول للموقع',
     'Camera permission is required': 'يجب السماح بالوصول للكاميرا', 'Signed in successfully': 'تم تسجيل الحضور بنجاح',
-    'Signed out successfully': 'تم تسجيل الانصراف بنجاح', '{n} allowed places': '{n} أماكن مسموحة', 'Retry': 'إعادة المحاولة', 'Step {n} of {m}': 'خطوة {n} من {m}',
+    'Log in': 'دخول',     'Signed out successfully': 'تم تسجيل الانصراف بنجاح', '{n} allowed places': '{n} أماكن مسموحة', 'Retry': 'إعادة المحاولة', 'Step {n} of {m}': 'خطوة {n} من {m}',
     'Location': 'الموقع', 'Selfie': 'سيلفي', 'Confirm & submit': 'تأكيد وإرسال', 'Waiting for better GPS accuracy…': 'في انتظار دقة GPS أفضل…',
     'Late {m} min': 'تأخير {m} دقيقة', 'Worked': 'ساعات العمل', 'Break': 'استراحة', 'No records this month': 'لا توجد سجلات هذا الشهر',
     'Waived': 'ملغى', 'Added by {n}': 'سجّله {n}', 'Waived by {n}': 'ألغاه {n}', 'Approved by {n}': 'اعتمده {n}', 'Automatic (attendance rules)': 'تلقائي (حسب قواعد الحضور)', 'day(s)': 'يوم', 'No assignments': 'لا توجد مهام', 'Due {d}': 'التسليم {d}', 'To do': 'للتنفيذ',

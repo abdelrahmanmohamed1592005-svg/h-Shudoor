@@ -112,7 +112,7 @@ function createApp() {
 if (require.main === module) {
   const app = createApp();
   ensureReady().then(() => jobs.start()).catch((e) => { console.error('Database not ready:', e.message); process.exit(1); });
-  const server = app.listen(config.port, () => console.log(`Hudoor running on http://localhost:${config.port}`));
+  const server = app.listen(config.port, () => console.log(`H&S(HR) running on http://localhost:${config.port}`));
   const shutdown = () => { server.close(async () => { await db.close(); process.exit(0); }); setTimeout(() => process.exit(1), 5000).unref(); };
   process.on('SIGTERM', shutdown);
   process.on('SIGINT', shutdown);
