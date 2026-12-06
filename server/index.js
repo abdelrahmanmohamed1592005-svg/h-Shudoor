@@ -29,6 +29,21 @@ function ensureReady() {
   return readyP;
 }
 
+/** A setup problem (database settings on Vercel) explained in plain words, without revealing any secret. */
+function setupError(e) {
+  const m = String(e?.message || '');
+  let msg;
+  if (!config.databaseUrl) msg = 'DATABASE_URL مش متحط في إعدادات Vercel (Environment Variables).';
+  else if (e?.code === 'ENOTFOUND' || e?.code === 'EAI_AGAIN') msg = 'عنوان قاعدة البيانات في DATABASE_URL غلط. انسخ رابط Transaction pooler من Supabase تاني.';
+  else if (e?.code === '28P01' || /password authentication failed/i.test(m)) msg = 'كلمة سر قاعدة البيانات اللي في DATABASE_URL غلط. حط كلمة السر مكان [YOUR-PASSWORD] من غير الأقواس.';
+  else if (/Tenant or user not found/i.test(m)) msg = 'اسم المستخدم في DATABASE_URL غلط: لازم يكون postgres.xxxx زي ما هو في رابط Transaction pooler.';
+  else if (['ECONNREFUSED', 'ETIMEDOUT', 'ECONNRESET'].includes(e?.code) || /timeout|terminated/i.test(m)) msg = 'مش قادر يوصل لقاعدة البيانات. اتأكد إن الرابط هو Transaction pooler (بورت 6543) وإن مشروع Supabase شغّال (مش Paused).';
+  else if (/certificate|SSL|TLS/i.test(m)) msg = 'مشكلة في شهادة الاتصال بقاعدة البيانات. امسح DATABASE_CA من Vercel أو حط الشهادة كاملة.';
+  else if (/invalid URL|Invalid URL|connection string/i.test(m)) msg = 'شكل DATABASE_URL غلط. لازم يبدأ بـ postgresql:// . لو كلمة السر فيها رموز زي @ أو # غيّرها لحروف وأرقام بس.';
+  else msg = 'قاعدة البيانات مش جاهزة' + (e?.code ? ` (${e.code})` : '') + '. افتح Logs في Vercel وابعت الخطأ.';
+  return new HttpError(503, 'setup_error', msg);
+}
+
 function createApp() {
   const app = express();
   app.disable('x-powered-by');
@@ -61,7 +76,11 @@ function createApp() {
   // ---------- API ----------
   const api = express.Router();
   api.use((_req, res, next) => { res.set('Cache-Control', 'no-store'); next(); });
-  api.use(async (_req, _res, next) => { await ensureReady(); await settings.reload(); next(); });
+  api.use(async (_req, _res, next) => {
+    try { await ensureReady(); await settings.reload(); }
+    catch (e) { console.error('Database not ready:', e.code || '', e.message); throw setupError(e); }
+    next();
+  });
   // Scheduled jobs: Vercel Cron calls this with CRON_SECRET. (Locally they also run on a timer.)
   api.get('/cron/jobs', async (req, res) => {
     const { safeEqual } = require('./lib/security');

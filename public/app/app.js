@@ -24,7 +24,8 @@ async function boot() {
     renderShell();
   } catch (e) {
     if (e instanceof ApiError && e.status === 401) return renderLogin();
-    mount(root, html`<div class="empty error">${t('Offline — check your connection')}<br><br><button class="btn primary" id="rt">${t('Retry')}</button></div>`);
+    // A real server answer (e.g. a setup problem) is shown as it is; only a failed request means offline.
+    mount(root, html`<div class="empty error">${e instanceof ApiError ? e.message : t('Offline — check your connection')}<br><br><button class="btn primary" id="rt">${t('Retry')}</button></div>`);
     $('#rt').onclick = boot;
   }
 }

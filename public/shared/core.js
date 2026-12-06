@@ -22,6 +22,7 @@ function localizeError(status, body) {
   const msg = body?.message || `Request failed (${status})`;
   if (lang !== 'ar') return msg;
   if (MESSAGES[msg]) return MESSAGES[msg];
+  if (body?.error === 'setup_error') return msg; // already in Arabic
   const c = CODES[body?.error] || (status === 403 ? CODES.forbidden : status >= 500 ? CODES.server_error : null);
   if (!c) return msg;
   let out = c;
