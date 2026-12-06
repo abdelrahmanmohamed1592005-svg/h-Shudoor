@@ -485,6 +485,21 @@ test('nobody can act on their own money or attendance records', async () => {
   assert.equal((await hr.get(`/admin/employees/${me}`)).status, 200);
 });
 
+test('the system administrator cannot change their own salary, permissions or records either', async () => {
+  const admin = await login('admin@hudoor.local');
+  const me = await uid('admin@hudoor.local');
+  const month = T.addDays(T.localDate(settings.get().timezone), 40).slice(0, 7);
+  const before = await db.get('SELECT base_salary, permissions FROM users WHERE id = ?', me);
+  assert.equal((await admin.patch(`/admin/employees/${me}`, { base_salary: 999999, pay_reason: 'raise for me' })).status, 403);
+  assert.equal((await admin.put(`/admin/employees/${me}/permissions`, { permissions: ['audit.view'], reason: 'mine' })).status, 403);
+  assert.equal((await admin.post('/admin/loans', { user_id: me, principal: 1000, installments: 2, start_month: month, note: 'for me' })).status, 403);
+  const pid = await db.insert("INSERT INTO penalties(user_id, date, rule, reason, days) VALUES (?, ?, 'manual', 'x', 1)", me, month + '-12');
+  assert.equal((await admin.post(`/admin/penalties/${pid}/waive`, { reason: 'my own' })).status, 403);
+  const after = await db.get('SELECT base_salary, permissions FROM users WHERE id = ?', me);
+  assert.deepEqual(after, before);
+  assert.equal((await admin.get(`/admin/employees/${me}`)).status, 200);
+});
+
 test('the system administrator sets each person\'s permissions; only the admin sets up the basics', async () => {
   const admin = await login('admin@hudoor.local');
   const hr = await login('hr@hudoor.local');
