@@ -165,8 +165,10 @@ async function checkPosition(user, sc, pos, remote) {
   // Inside ANY of the allowed locations is fine; we record the one used (or the nearest).
   let distance = null; let locationId = null;
   const locs = sc.locations || [];
-  if (!remote && !locs.length && sc.locations?.configured) {
-    throw bad('no_active_location', 'The work location of this shift is switched off. Ask your administrator.');
+  if (!remote && !locs.length && Array.isArray(sc.locations)) {
+    if (sc.locations.configured) throw bad('no_active_location', 'The work location of this shift is switched off. Ask your administrator.');
+    // No work place at all: signing in from anywhere is never allowed.
+    throw bad('no_location', 'No work place is set for this shift. Ask your administrator.');
   }
   if (locs.length) {
     const ranked = locs.map(l => ({ ...l, d: Math.round(distanceM(pos.lat, pos.lng, l.lat, l.lng)) }))
@@ -180,8 +182,6 @@ async function checkPosition(user, sc, pos, remote) {
       flags.push('outside_geofence');
     }
   }
-  // The shift and the employee have no work place at all: accepted from anywhere, but marked for review.
-  if (!remote && Array.isArray(sc.locations) && !sc.locations.configured) flags.push('no_location');
   if (remote) flags.push('remote');
   // Impossible travel: compare against the user's previous recorded fix.
   const last = await db.get(`

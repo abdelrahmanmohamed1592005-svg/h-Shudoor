@@ -22,11 +22,12 @@ module.exports = async function bootstrap() {
     const generated = !pw;
     if (generated) pw = crypto.randomBytes(9).toString('base64url') + '7a';
     await db.run(`INSERT INTO users(emp_code, name, email, password_hash, role, title, must_change_password)
-      VALUES ('DEV-001', 'System Developer', ?, ?, 'developer', 'Developer', ?)`, config.bootstrapDevEmail, hashPassword(pw), generated ? 1 : 0);
+      VALUES ('DEV-001', 'System Developer', ?, ?, 'developer', 'Developer', ?)`, config.bootstrapDevEmail, hashPassword(pw), 1);
     if (!config.isTest) {
       console.log('\n=== H&S(HR) first run ===');
       console.log(`Developer account: ${config.bootstrapDevEmail}`);
-      if (generated) console.log(`Temporary password: ${pw}   (you will be asked to change it)`);
+      if (generated) console.log(`Temporary password: ${pw}`);
+      console.log('You will be asked to choose your own password at first sign-in.');
       console.log('========================\n');
     }
   }

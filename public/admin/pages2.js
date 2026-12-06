@@ -100,7 +100,7 @@ export async function shifts({ outlet }) {
     { name: 'start_time', label: t('Start time'), type: 'time', required: true, half: true }, { name: 'end_time', label: t('End time'), type: 'time', required: true, half: true },
     { name: 'grace_minutes', label: t('Grace period (min)'), type: 'int', min: 0, max: 240, half: true }, { name: 'open_before_minutes', label: t('Sign-in opens before (min)'), type: 'int', min: 0, max: 240, half: true },
     { name: 'break_minutes', label: t('Allowed break (min)'), type: 'int', min: 0, max: 480, half: true },
-    { name: 'location_ids', label: t('Locations (sign-in allowed at any of them)'), type: 'multiselect', options: l.items.map(x => [x.id, x.name]), help: t('Leave empty to allow sign-in from anywhere (location still recorded).') },
+    { name: 'location_ids', label: t('Locations (sign-in allowed at any of them)'), type: 'multiselect', options: l.items.map(x => [x.id, x.name]), required: true, help: t('Sign-in is only allowed inside one of these places.') },
     { name: 'color', label: t('Color'), type: 'color', half: true }, { name: 'active', label: t('Active'), type: 'checkbox', asInt: true, half: true },
   ], s || { grace_minutes: 15, open_before_minutes: 60, break_minutes: 60, color: '#0a95ff', active: 1 }, async (v) => {
     await api(s ? `/admin/shifts/${s.id}` : '/admin/shifts', { method: s ? 'PATCH' : 'POST', body: v }); reload(); return t('Saved');

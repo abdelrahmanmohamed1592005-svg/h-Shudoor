@@ -724,3 +724,22 @@ test('review fixes: own advance, half-created accounts, pay-item notice, manager
   const run = await require('../server/lib/payroll').generate('2027-10', aid);
   assert.ok(await db.get('SELECT 1 FROM payslips WHERE run_id = ? AND user_id = ? AND bonuses = 900', run.id, gone));
 });
+
+test('a shift must have a work place, and nobody signs in from anywhere', async () => {
+  const admin = await login('admin@hudoor.local');
+  let r = await admin.post('/admin/shifts', { name: 'No place', start_time: '09:00', end_time: '17:00' });
+  assert.equal(r.status, 400, JSON.stringify(r.body));
+  r = await admin.post('/admin/shifts', { name: 'No place 2', start_time: '09:00', end_time: '17:00', location_ids: [] });
+  assert.equal(r.status, 400);
+  // A shift left without any place (e.g. from old data) refuses the sign-in
+  const c = await login('omar@hudoor.local');
+  const sid = await openShiftFor('omar@hudoor.local');
+  const shift = (await db.get('SELECT shift_id FROM schedules WHERE id = ?', sid)).shift_id;
+  await db.run('DELETE FROM shift_locations WHERE shift_id = ?', shift);
+  await db.run('DELETE FROM user_locations WHERE user_id = ?', await uid('omar@hudoor.local'));
+  await db.run("INSERT INTO devices(user_id, device_hash, label, status) VALUES (?, ?, 'Phone', 'approved') ON CONFLICT DO NOTHING",
+    await uid('omar@hudoor.local'), require('../server/lib/security').sha256(`${await uid('omar@hudoor.local')}:dev_omar_phone_0000000009`));
+  const { body: { nonce } } = await c.post('/attendance/challenge', { purpose: 'in' });
+  r = await c.post('/attendance/check-in', { schedule_id: sid, nonce, device_id: 'dev_omar_phone_0000000009', ...BADR, accuracy: 15, selfie: jpeg() });
+  assert.equal(r.body.error, 'no_location', JSON.stringify(r.body));
+});

@@ -70,7 +70,7 @@ r.get('/shifts', async (_req, res) => res.json({ items: (await db.all(`SELECT s.
 const shiftSchema = z.object({
   name: z.string().trim().min(2).max(120), start_time: time, end_time: time,
   grace_minutes: z.number().int().min(0).max(240).optional(), open_before_minutes: z.number().int().min(0).max(240).optional(),
-  break_minutes: z.number().int().min(0).max(480).optional(), location_ids: z.array(z.number().int().positive()).max(50).optional(),
+  break_minutes: z.number().int().min(0).max(480).optional(), location_ids: z.array(z.number().int().positive()).min(1, 'Choose at least one work place').max(50).optional(),
   color: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional(), active: z.union([z.literal(0), z.literal(1)]).optional(),
 });
 const SHIFT_COLS = ['name', 'start_time', 'end_time', 'grace_minutes', 'open_before_minutes', 'break_minutes', 'color', 'active'];
@@ -80,7 +80,7 @@ async function setShiftLocations(shiftId, ids) {
   for (const lid of list) await db.run('INSERT INTO shift_locations(shift_id, location_id) VALUES (?,?)', shiftId, lid);
   await db.run('UPDATE shifts SET location_id = ? WHERE id = ?', list[0] ?? null, shiftId);
 }
-r.post('/shifts', requireRole('admin'), validate(shiftSchema), async (req, res) => {
+r.post('/shifts', requireRole('admin'), validate(shiftSchema.extend({ location_ids: z.array(z.number().int().positive()).min(1, 'Choose at least one work place').max(50) })), async (req, res) => {
   const c = SHIFT_COLS.filter(k => req.body[k] !== undefined);
   const nid = await db.tx(async () => {
     const sid = await db.insert(`INSERT INTO shifts(${c.join(',')}) VALUES (${c.map(() => '?').join(',')})`, ...c.map(k => req.body[k]));

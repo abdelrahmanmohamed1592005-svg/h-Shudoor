@@ -45,7 +45,7 @@ export default {
     'pending': 'قيد المراجعة', 'approved': 'مقبول', 'rejected': 'مرفوض', 'cancelled': 'ملغى', 'blocked': 'محظور',
     'permission': 'إذن', 'adjustment': 'تعديل', 'claim': 'مطالبة', 'overtime': 'إضافي',
     'outside_geofence': 'خارج النطاق', 'new_device': 'جهاز جديد', 'impossible_travel': 'تنقل مريب', 'auto_checkout': 'انصراف تلقائي',
-    'no_location': 'من غير مكان محدد', 'break_overrun': 'تجاوز الاستراحة', 'adjusted': 'معدّل', 'edited': 'معدّل يدويًا', 'out_outside_geofence': 'انصراف خارج النطاق',
+    'break_overrun': 'تجاوز الاستراحة', 'adjusted': 'معدّل', 'edited': 'معدّل يدويًا', 'out_outside_geofence': 'انصراف خارج النطاق',
     'Review note': 'ملاحظة المراجع', 'Please write a short reason': 'اكتب سببًا مختصرًا', 'Today': 'اليوم', 'days': 'أيام',
     'Install app': 'تثبيت التطبيق', 'Admin panel': 'لوحة الإدارة', 'Developer console': 'وحدة المطور',
     'Use a real camera — uploads are not allowed for security.': 'يجب استخدام الكاميرا مباشرة — لا يُسمح برفع صور للأمان.',

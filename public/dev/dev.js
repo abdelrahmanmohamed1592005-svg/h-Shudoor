@@ -16,7 +16,24 @@ async function boot() {
     ['backups', 'Backups', 'database'], ['settings', 'Settings JSON', 'settings'], ['sql', 'SQL (read-only)', 'terminal'], ['api', 'API map', 'code']];
   mount(root, html`<div class="wrap"><aside class="side"><h2>${icon('terminal', 20)} Dev Console</h2>
     ${nav.map(([p, l, i]) => html`<a href="#/${p}" data-nav="${p}">${icon(i, 18)} ${l}</a>`)}
-    <a href="/admin/">${icon('shield', 18)} Admin panel</a></aside><main class="main" id="view"></main></div>`);
+    <a href="/admin/">${icon('shield', 18)} Admin panel</a>
+    <a href="#" id="mypw">${icon('key', 18)} تغيير كلمة السر بتاعتي</a>
+    <a href="#" id="logout">${icon('logout', 18)} خروج</a></aside><main class="main" id="view"></main></div>`);
+  $('#logout').onclick = async (e) => { e.preventDefault(); await api('/auth/logout', { method: 'POST' }).catch(() => {}); location.href = '/app/'; };
+  $('#mypw').onclick = (e) => {
+    e.preventDefault();
+    const m = modal(html`<form id="pwf" dir="rtl"><h3>تغيير كلمة السر بتاعتي</h3>
+      ${field('current_password', 'كلمة السر الحالية', { type: 'password', req: true, dir: 'ltr' })}
+      ${field('new_password', 'كلمة السر الجديدة', { type: 'password', req: true, dir: 'ltr' })}
+      ${field('confirm', 'اكتب كلمة السر الجديدة تاني', { type: 'password', req: true, dir: 'ltr' })}
+      <div class="row gap"><button class="btn primary">تغيير</button><button type="button" class="btn ghost" data-close>إلغاء</button></div></form>`);
+    $('#pwf', m.el).onsubmit = async (ev) => {
+      ev.preventDefault(); const v = formVals(ev.target);
+      if (v.new_password !== v.confirm) { toast('كلمتين السر مش زي بعض', 'error'); return; }
+      try { await api('/auth/change-password', { method: 'POST', body: { current_password: v.current_password, new_password: v.new_password } }); m.close(); toast('اتغيرت كلمة السر', 'ok'); }
+      catch (err) { toast(err.message, 'error', 6000); }
+    };
+  };
   const view = $('#view');
   const router = createRouter([
     ['/', health], ['/admin-account', adminAccount], ['/delete', deleteRecord], ['/deleted', deletedArchive], ['/errors', errors], ['/audit', audit], ['/sessions', sessions], ['/jobs', jobs], ['/backups', backups], ['/settings', settingsJson], ['/sql', sql], ['/api', apiMap],
