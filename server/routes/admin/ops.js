@@ -61,7 +61,8 @@ r.get('/overview', async (req, res) => {
     alerts: {
       contracts_ending: await db.all(`SELECT u.id, u.name, u.contract_type, u.contract_end_date FROM users u WHERE u.status='active' AND u.role NOT IN ('admin','developer') AND u.contract_end_date IS NOT NULL
         AND u.contract_end_date <= ? AND ${f.sql} ORDER BY u.contract_end_date`, T.addDays(today, 45), ...f.params),
-      pending_pay_items: can(req.user, 'pay_items.approve') ? (await db.get("SELECT COUNT(*) n FROM payroll_adjustments WHERE status='pending'")).n : 0,
+      pending_pay_items: can(req.user, 'pay_items.approve') ? (await db.get(`SELECT COUNT(*) n FROM payroll_adjustments a JOIN users u ON u.id = a.user_id
+        WHERE a.status = 'pending' AND a.user_id != ? AND ${f.sql}`, req.user.id, ...f.params)).n : 0,
       unscheduled: await db.all(`SELECT u.id, u.name FROM users u WHERE u.status='active' AND u.role NOT IN ('admin','developer') AND ${f.sql}
         AND NOT EXISTS (SELECT 1 FROM schedules s WHERE s.user_id = u.id AND s.date BETWEEN ? AND ?)`, ...f.params, today, T.addDays(today, 7)),
     },
@@ -126,8 +127,43 @@ r.patch('/attendance/:id', requirePerm('attendance.edit'), validate(z.object({
   if (inAt && outAt && outAt <= inAt) outAt = T.zonedToUtc(tz(), T.addDays(a.date, 1), b.check_out_time || T.localTime(tz(), new Date(outAt))).toISOString();
   const worked = inAt && outAt ? Math.max(0, T.minutesBetween(inAt, outAt) - a.break_minutes) : 0;
   const flags = b.clear_flags ? ['edited'] : [...new Set([...JSON.parse(a.flags), 'edited'])];
-  await db.run("UPDATE attendance SET status = ?, check_in_at = ?, check_out_at = ?, worked_minutes = ?, notes = ?, flags = ?, source = 'manual' WHERE id = ?", b.status || a.status, inAt, outAt, worked, b.notes ?? a.notes, JSON.stringify(flags), a.id);
-  await audit(req, 'attendance.edit', 'attendance', a.id, { user_id: a.user_id, date: a.date, reason: b.notes, before: { status: a.status, in: a.check_in_at, out: a.check_out_at }, after: { status: b.status || a.status, in: inAt, out: outAt } });
+  // New times mean new late / early-leave minutes, and the penalties follow them.
+  const sc = a.schedule_id ? await db.get(`SELECT sc.date, s.start_time, s.end_time, s.grace_minutes FROM schedules sc
+    JOIN shifts s ON s.id = sc.shift_id WHERE sc.id = ?`, a.schedule_id) : null;
+  // The edit form always sends both times: compare to the minute, so re-saving a note changes nothing.
+  const minute = (x) => (x ? new Date(x).toISOString().slice(0, 16) : null);
+  const timesChanged = minute(inAt) !== minute(a.check_in_at) || minute(outAt) !== minute(a.check_out_at);
+  let late = a.late_minutes; let early = a.early_leave_minutes;
+  let status = b.status || a.status;
+  if (sc && timesChanged) {
+    const { start, end } = T.shiftWindow(tz(), sc.date, sc);
+    const raw = inAt ? T.minutesBetween(start, inAt) : 0;
+    late = raw > sc.grace_minutes ? raw : 0;
+    early = outAt ? Math.max(0, T.minutesBetween(outAt, end)) : 0;
+    if (!b.status && ['present', 'late'].includes(a.status)) status = late > 0 ? 'late' : 'present';
+  }
+  const why = `Attendance edited: ${b.notes}`;
+  const waiveFor = (rules) => db.run(`UPDATE penalties SET status = 'waived', waived_by = ?, waive_reason = ?
+    WHERE attendance_id = ? AND status = 'active' AND rule = ANY(string_to_array(?, ','))`, req.user.id, why, a.id, rules.join(','));
+  await db.tx(async () => {
+    await db.run("UPDATE attendance SET status = ?, check_in_at = ?, check_out_at = ?, worked_minutes = ?, late_minutes = ?, early_leave_minutes = ?, notes = ?, flags = ?, source = 'manual' WHERE id = ?",
+      status, inAt, outAt, worked, late, early, b.notes ?? a.notes, JSON.stringify(flags), a.id);
+    if (sc && timesChanged) {
+      // A penalty someone already excused (waived by hand) stays excused; automatic ones are re-assessed.
+      const excused = new Set((await db.all(`SELECT DISTINCT rule FROM penalties WHERE attendance_id = ? AND status = 'waived'
+        AND COALESCE(waive_reason, '') NOT LIKE 'Attendance edited:%' AND COALESCE(waive_reason, '') != 'Covered by approved permission'`, a.id)).map(x => x.rule));
+      await waiveFor(['late', 'early_leave']);
+      if (late > 0 && !excused.has('late')) await penalties.applyLate(a.user_id, a.id, a.date, late);
+      if (early > 0 && !excused.has('early_leave')) await penalties.applyEarlyLeave(a.user_id, a.id, a.date, early);
+    }
+    if (a.status === 'absent' && status !== 'absent') await waiveFor(['absence']);
+    if (status === 'absent' && a.status !== 'absent' && settings.get().penalties.enabled) {
+      await penalties.add({ userId: a.user_id, attendanceId: a.id, date: a.date, rule: 'absence', reason: 'Absent without leave', days: settings.get().penalties.absence_days, createdBy: req.user.id });
+    }
+  });
+  await audit(req, 'attendance.edit', 'attendance', a.id, { user_id: a.user_id, date: a.date, reason: b.notes,
+    before: { status: a.status, in: a.check_in_at, out: a.check_out_at, late: a.late_minutes, early: a.early_leave_minutes },
+    after: { status, in: inAt, out: outAt, late, early } });
   await notify(a.user_id, 'Your attendance was edited', `${a.date}: ${b.notes}`, '/app/#/history');
   res.json({ ok: true });
 });
@@ -282,13 +318,15 @@ r.get('/settlements', requirePerm('settlement'), async (_req, res) => {
 });
 
 // ---------- Loans / salary advances (HR+) ----------
-r.get('/loans', requirePerm('loans.manage', 'loans.cancel', 'payroll.prepare'), async (_req, res) => {
+r.get('/loans', requirePerm('loans.manage', 'loans.cancel', 'payroll.prepare'), async (req, res) => {
+  const f = teamFilter(req.user, 'u');
   res.json({ items: await db.all(`SELECT l.*, u.name, u.emp_code, u.avatar_color, c.name AS created_by_name,
       ROUND((l.principal - l.paid_amount)::numeric, 2) AS remaining FROM loans l JOIN users u ON u.id = l.user_id LEFT JOIN users c ON c.id = l.created_by
-    ORDER BY l.status = 'active' DESC, l.id DESC`) });
+    WHERE ${f.sql} ORDER BY l.status = 'active' DESC, l.id DESC`, ...f.params) });
 });
 r.get('/loans/:id', requirePerm('loans.manage', 'loans.cancel', 'payroll.prepare'), async (req, res) => {
-  const l = await db.get('SELECT l.*, u.name FROM loans l JOIN users u ON u.id = l.user_id WHERE l.id = ?', id(req.params.id));
+  const f = teamFilter(req.user, 'u');
+  const l = await db.get(`SELECT l.*, u.name FROM loans l JOIN users u ON u.id = l.user_id WHERE l.id = ? AND ${f.sql}`, id(req.params.id), ...f.params);
   if (!l) throw notFound();
   res.json({ loan: l, payments: await db.all('SELECT * FROM loan_payments WHERE loan_id = ? ORDER BY month', l.id) });
 });
@@ -307,8 +345,11 @@ r.post('/loans', requirePerm('loans.manage'), validate(z.object({
 r.post('/loans/:id/cancel', requirePerm('loans.cancel'), validate(z.object({ reason: z.string().trim().min(3).max(300) })), async (req, res) => {
   const l = await db.get('SELECT * FROM loans WHERE id = ?', id(req.params.id));
   if (!l) throw notFound();
+  // Nobody cancels their own advance, and a manager only acts on their own team.
+  await assertCanManage(req.user, l.user_id);
   if (l.status !== 'active') throw bad('not_active', 'Only active loans can be cancelled');
-  await db.run("UPDATE loans SET status = 'cancelled', note = COALESCE(note,'') || ' | cancelled: ' || ? WHERE id = ?", req.body.reason, l.id);
+  const ch = (await db.run("UPDATE loans SET status = 'cancelled', note = COALESCE(note,'') || ' | cancelled: ' || ? WHERE id = ? AND status = 'active'", req.body.reason, l.id)).changes;
+  if (!ch) throw bad('not_active', 'Only active loans can be cancelled');
   await audit(req, 'loan.cancel', 'loan', l.id, { user_id: l.user_id, reason: req.body.reason, remaining: l.principal - l.paid_amount });
   await notify(l.user_id, 'Your advance was cancelled', `${req.body.reason}`, '/app/#/payroll');
   res.json({ ok: true });
@@ -335,8 +376,13 @@ r.post('/payroll-adjustments', requirePerm('pay_items.propose', 'pay_items.appro
   await locks.assertOpen(b.month, 'This payroll month');
   const hr = can(req.user, 'pay_items.approve'); // approvers' own entries count as approved
   const aid = await db.insert('INSERT INTO payroll_adjustments(user_id, month, kind, amount, reason, status, approved_by, created_by) VALUES (?,?,?,?,?,?,?,?)', b.user_id, b.month, b.kind, b.amount, b.reason, hr ? 'approved' : 'pending', hr ? req.user.id : null, req.user.id);
-  if (!hr) for (const hid of await holders('pay_items.approve')) if (hid !== req.user.id) await notify(hid, `New ${b.kind} proposal`, `${target.name}: ${b.amount} — ${b.reason}`, '/admin/#/pay-items');
-  else await notify(b.user_id, b.kind === 'bonus' ? 'You received a bonus' : 'A deduction was recorded', `${b.amount} — ${b.reason} (${b.month})`, '/app/#/payroll');
+  if (!hr) {
+    for (const hid of await holders('pay_items.approve')) {
+      if (hid !== req.user.id) await notify(hid, `New ${b.kind} proposal`, `${target.name}: ${b.amount} — ${b.reason}`, '/admin/#/pay-items');
+    }
+  } else {
+    await notify(b.user_id, b.kind === 'bonus' ? 'You received a bonus' : 'A deduction was recorded', `${b.amount} — ${b.reason} (${b.month})`, '/app/#/payroll');
+  }
   await audit(req, 'payroll_adjustment.create', 'payroll_adjustment', aid, { ...b, status: hr ? 'approved' : 'pending' });
   res.status(201).json({ ok: true, id: aid, status: hr ? 'approved' : 'pending' });
 });

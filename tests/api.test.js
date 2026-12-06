@@ -618,3 +618,109 @@ test('the system administrator sets each person\'s permissions; only the admin s
   assert.equal((await hr.get('/admin/payroll')).status, 200);
   assert.ok(await db.get("SELECT 1 FROM audit_logs WHERE action = 'employee.permissions' AND target_user_id = ?", hrId));
 });
+
+// ------------------------------------------------------------------ final review fixes
+test('deleting a person archives every record removed with them, including check-ins that point at their selfies', async () => {
+  const dev = await login('dev@hudoor.local');
+  const tmp = await db.insert("INSERT INTO users(emp_code, name, email, password_hash, role) VALUES ('TMP-2', 'Temp Two', 'tmp2@x.com', 'h', 'employee')");
+  const fid = '11111111-2222-4333-8444-555555555555';
+  await db.run("INSERT INTO files(id, owner_id, kind, rel_path, mime, size, sha256) VALUES (?, ?, 'selfie', 'selfie/2027/01/11111111-2222-4333-8444-555555555555.jpg', 'image/jpeg', 10, 'sha-tmp2')", fid, tmp);
+  const att = await db.insert("INSERT INTO attendance(user_id, date, status, source, check_in_at, in_selfie_id) VALUES (?, '2027-01-04', 'present', 'app', '2027-01-04T07:00:00.000Z', ?)", tmp, fid);
+  const brk = await db.insert("INSERT INTO breaks(attendance_id, user_id, start_at, end_at, minutes) VALUES (?, ?, '2027-01-04T10:00:00.000Z', '2027-01-04T10:15:00.000Z', 15)", att, tmp);
+  const del = await dev.post('/dev/records/delete', { table: 'users', id: tmp, reason: 'Archive completeness test' });
+  assert.equal(del.status, 200, JSON.stringify(del.body));
+  const copies = await db.all('SELECT table_name, record_id FROM deleted_records WHERE batch = ?', del.body.batch);
+  const has = (t, rid) => copies.some(x => x.table_name === t && x.record_id === String(rid));
+  assert.ok(has('files', fid), 'selfie record archived');
+  assert.ok(has('attendance', att), 'check-in archived even though it also pointed at the selfie');
+  assert.ok(has('breaks', brk), 'break archived');
+  assert.equal(await db.get('SELECT 1 FROM attendance WHERE id = ?', att), undefined);
+});
+
+test('a permission excuses only the minutes it covers', async () => {
+  const R = require('../server/lib/requests');
+  const penalties = require('../server/lib/penalties');
+  const yid = await uid('youssef@hudoor.local');
+  const hr = { id: await uid('hr@hudoor.local') };
+  const shift = await db.insert("INSERT INTO shifts(name, start_time, end_time, grace_minutes, open_before_minutes) VALUES ('Perm test', '09:00', '17:00', 10, 60)");
+  const day = async (date, lateMin) => {
+    const sc = await db.insert('INSERT INTO schedules(user_id, shift_id, date) VALUES (?,?,?)', yid, shift, date);
+    const a = await db.insert("INSERT INTO attendance(user_id, schedule_id, date, status, source, check_in_at, late_minutes) VALUES (?,?,?, 'late', 'app', ?, ?)",
+      yid, sc, date, T.zonedToUtc(settings.get().timezone, date, '09:00').toISOString(), lateMin);
+    await penalties.applyLate(yid, a, date, lateMin);
+    const rq = await db.insert(`INSERT INTO requests(user_id, type, start_date, end_date, start_time, end_time, hours, reason, payload)
+      VALUES (?, 'permission', ?, ?, '09:00', '10:00', 1, 'Doctor visit', '{"kind":"late_arrival"}')`, yid, date, date);
+    await R.review(rq, hr, 'approved');
+    return await db.all("SELECT days, status FROM penalties WHERE attendance_id = ? AND rule = 'late' ORDER BY id", a);
+  };
+  // 3 hours late with a 1-hour permission: 2 hours are still late → a penalty remains
+  let p = await day('2027-05-14', 180);
+  assert.equal(p[0].status, 'waived');
+  assert.ok(p.some(x => x.status === 'active' && x.days === 1), JSON.stringify(p));
+  // 50 minutes late with a 1-hour permission: fully covered
+  p = await day('2027-05-17', 50);
+  assert.ok(p.length && p.every(x => x.status === 'waived'), JSON.stringify(p));
+});
+
+test('editing attendance re-assesses late, early-leave and absence penalties', async () => {
+  const hrc = await login('hr@hudoor.local');
+  const yid = await uid('youssef@hudoor.local');
+  const shift = await db.insert("INSERT INTO shifts(name, start_time, end_time, grace_minutes, open_before_minutes) VALUES ('Edit test', '09:00', '17:00', 10, 60)");
+  const sc = await db.insert("INSERT INTO schedules(user_id, shift_id, date) VALUES (?, ?, '2027-05-13')", yid, shift);
+  const a = await db.insert("INSERT INTO attendance(user_id, schedule_id, date, status, source) VALUES (?, ?, '2027-05-13', 'absent', 'system')", yid, sc);
+  await require('../server/lib/penalties').add({ userId: yid, attendanceId: a, date: '2027-05-13', rule: 'absence', reason: 'Absent without leave', days: 1 });
+  let r = await hrc.patch('/admin/attendance/' + a, { status: 'present', check_in_time: '09:40', check_out_time: '16:30', notes: 'Phone was broken, seen on camera' });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  const pens = async () => await db.all('SELECT rule, status, days FROM penalties WHERE attendance_id = ? ORDER BY id', a);
+  let p = await pens();
+  assert.equal(p.find(x => x.rule === 'absence').status, 'waived');
+  assert.ok(p.some(x => x.rule === 'late' && x.status === 'active' && x.days === 0.5), JSON.stringify(p));
+  assert.ok(p.some(x => x.rule === 'early_leave' && x.status === 'active'), JSON.stringify(p));
+  const row = await db.get('SELECT late_minutes, early_leave_minutes FROM attendance WHERE id = ?', a);
+  assert.equal(row.late_minutes, 40); assert.equal(row.early_leave_minutes, 30);
+  // Saving again with the same times (only the note changes) adds nothing
+  const before = (await pens()).length;
+  r = await hrc.patch('/admin/attendance/' + a, { check_in_time: '09:40', check_out_time: '16:30', notes: 'Note corrected only' });
+  assert.equal(r.status, 200); assert.equal((await pens()).length, before);
+  // A penalty excused by hand stays excused when the times change again
+  await db.run("UPDATE penalties SET status = 'waived', waive_reason = 'Excused by HR' WHERE attendance_id = ? AND rule = 'late' AND status = 'active'", a);
+  r = await hrc.patch('/admin/attendance/' + a, { check_in_time: '09:45', check_out_time: '16:30', notes: 'Exact time from the camera' });
+  assert.equal(r.status, 200);
+  assert.ok(!(await pens()).some(x => x.rule === 'late' && x.status === 'active'));
+});
+
+test('review fixes: own advance, half-created accounts, pay-item notice, manager choice, admin inbox, final pay', async () => {
+  const admin = await login('admin@hudoor.local');
+  const hrc = await login('hr@hudoor.local');
+  const hid = await uid('hr@hudoor.local');
+  const nour = await uid('nour@hudoor.local');
+  // An HR person allowed to cancel advances still cannot cancel their own
+  const P = require('../server/lib/perms');
+  await db.run('UPDATE users SET permissions = ? WHERE id = ?', JSON.stringify([...P.ROLE_DEFAULTS.hr, 'loans.cancel']), hid);
+  const own = await db.insert("INSERT INTO loans(user_id, principal, installments, installment_amount, start_month, note) VALUES (?, 3000, 3, 1000, '2027-08', 'own')", hid);
+  const other = await db.insert("INSERT INTO loans(user_id, principal, installments, installment_amount, start_month, note) VALUES (?, 3000, 3, 1000, '2027-08', 'other')", nour);
+  assert.equal((await hrc.post(`/admin/loans/${own}/cancel`, { reason: 'trying my own' })).status, 403);
+  assert.equal((await db.get('SELECT status FROM loans WHERE id = ?', own)).status, 'active');
+  assert.equal((await hrc.post(`/admin/loans/${other}/cancel`, { reason: 'paid in cash' })).status, 200);
+  assert.equal((await hrc.post(`/admin/loans/${other}/cancel`, { reason: 'twice' })).status, 400);
+  await db.run('UPDATE users SET permissions = NULL WHERE id = ?', hid);
+  // A bad second work place leaves no half-created account behind
+  const loc = (await db.get("SELECT id FROM locations WHERE name = 'Badr'")).id;
+  const r = await admin.post('/admin/employees', { emp_code: 'TX-1', name: 'Tx Person', email: 'tx1@x.com', role: 'employee', location_ids: [loc, 999999] });
+  assert.equal(r.status, 400, JSON.stringify(r.body));
+  assert.equal(await db.get("SELECT 1 FROM users WHERE email = 'tx1@x.com'"), undefined);
+  // HR records a bonus: the employee is told
+  const b = await hrc.post('/admin/payroll-adjustments', { user_id: nour, month: '2027-09', kind: 'bonus', amount: 250, reason: 'Great quarter' });
+  assert.equal(b.status, 201, JSON.stringify(b.body)); assert.equal(b.body.status, 'approved');
+  assert.ok(await db.get("SELECT 1 FROM notifications WHERE user_id = ? AND title = 'You received a bonus'", nour));
+  // The system administrator / developer cannot be anyone's manager
+  const aid = await uid('admin@hudoor.local');
+  assert.equal((await admin.patch('/admin/employees/' + nour, { manager_id: aid })).body.error, 'invalid_manager');
+  // The administrator has no inbox, so nothing is addressed to them
+  assert.ok(!(await P.holders('all.view')).includes(aid));
+  // Someone who left with no attendance that month still gets their final dues on a payslip
+  const gone = await db.insert("INSERT INTO users(emp_code, name, email, password_hash, role, status, base_salary) VALUES ('GONE-1', 'Gone', 'gone@x.com', 'h', 'employee', 'inactive', 6000)");
+  await db.run("INSERT INTO payroll_adjustments(user_id, month, kind, amount, reason, status) VALUES (?, '2027-10', 'bonus', 900, 'End of service: 3 unused leave day(s)', 'approved')", gone);
+  const run = await require('../server/lib/payroll').generate('2027-10', aid);
+  assert.ok(await db.get('SELECT 1 FROM payslips WHERE run_id = ? AND user_id = ? AND bonuses = 900', run.id, gone));
+});

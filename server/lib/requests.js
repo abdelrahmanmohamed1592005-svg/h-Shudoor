@@ -123,10 +123,27 @@ async function applyApproval(reqRow, reviewer) {
       }
       break;
     }
-    case 'permission':
+    case 'permission': {
       if (reqRow.leave_type_id) await balances.consume(reqRow.user_id, reqRow.leave_type_id, reqRow.start_date, 1);
-      await penalties.waive(reqRow.user_id, reqRow.start_date, [payload.kind === 'early_leave' ? 'early_leave' : 'late'], reviewer.id, 'Covered by approved permission');
+      // A permission excuses only the minutes it covers: re-assess that day's penalty with it counted.
+      const kind = payload.kind || 'late_arrival';
+      const rule = { late_arrival: 'late', early_leave: 'early_leave', mid_day: 'break_overrun' }[kind];
+      if (!rule) break;
+      const cover = Math.round((reqRow.hours || 0) * 60);
+      // Only penalties still active are re-assessed (one already waived by HR stays waived).
+      const ids = (await db.all(`SELECT DISTINCT attendance_id FROM penalties WHERE user_id = ? AND date = ? AND rule = ? AND status = 'active' AND attendance_id IS NOT NULL`,
+        reqRow.user_id, reqRow.start_date, rule)).map(p => p.attendance_id);
+      await penalties.waive(reqRow.user_id, reqRow.start_date, [rule], reviewer.id, 'Covered by approved permission');
+      const rows = ids.length ? await db.all(`SELECT a.id, a.late_minutes, a.early_leave_minutes, a.break_minutes, COALESCE(s.break_minutes, 0) AS allowed
+        FROM attendance a LEFT JOIN schedules sc ON sc.id = a.schedule_id LEFT JOIN shifts s ON s.id = sc.shift_id
+        WHERE a.id = ANY(string_to_array(?, ',')::int[])`, ids.join(',')) : [];
+      for (const a of rows) {
+        if (kind === 'late_arrival') await penalties.applyLate(reqRow.user_id, a.id, reqRow.start_date, a.late_minutes, cover);
+        else if (kind === 'early_leave') await penalties.applyEarlyLeave(reqRow.user_id, a.id, reqRow.start_date, a.early_leave_minutes, cover);
+        else if (a.break_minutes > a.allowed) await penalties.applyBreakOverrun(reqRow.user_id, a.id, reqRow.start_date, a.break_minutes, a.allowed, cover);
+      }
       break;
+    }
     case 'remote': break; // remote days still need a sign-in from the phone (location recorded, no geofence)
     case 'adjustment': await applyAdjustment(reqRow, payload, reviewer); break;
     case 'advance': {
@@ -162,20 +179,21 @@ async function applyAdjustment(r, payload, reviewer) {
   if (inAt && outAt && outAt <= inAt) outAt = T.zonedToUtc(tz, T.addDays(r.start_date, 1), r.end_time).toISOString();
   if (!inAt) throw bad('missing_sign_in', 'No sign-in time is known for this day; the request must include one');
 
-  let late = 0;
+  let late = 0; let early = 0;
   if (sc) {
-    const { start } = T.shiftWindow(tz, sc.date, { start_time: sc.s_start, end_time: sc.s_end });
+    const { start, end } = T.shiftWindow(tz, sc.date, { start_time: sc.s_start, end_time: sc.s_end });
     const raw = T.minutesBetween(start, inAt);
     late = raw > sc.grace_minutes ? raw : 0;
+    if (outAt) early = Math.max(0, T.minutesBetween(outAt, end));
   }
   const status = late > 0 ? 'late' : 'present';
   if (!att) {
-    const id = await db.insert(`INSERT INTO attendance(user_id, schedule_id, date, status, source, check_in_at, check_out_at, late_minutes, flags, notes)
-      VALUES (?,?,?,?, 'adjustment', ?,?,?, '["adjusted"]', ?)`, r.user_id, sc?.id ?? null, r.start_date, status, inAt, outAt || null, late, `Request #${r.id}`);
+    const id = await db.insert(`INSERT INTO attendance(user_id, schedule_id, date, status, source, check_in_at, check_out_at, late_minutes, early_leave_minutes, flags, notes)
+      VALUES (?,?,?,?, 'adjustment', ?,?,?,?, '["adjusted"]', ?)`, r.user_id, sc?.id ?? null, r.start_date, status, inAt, outAt || null, late, early, `Request #${r.id}`);
     att = await db.get('SELECT * FROM attendance WHERE id = ?', id);
   } else {
     const flags = [...new Set([...JSON.parse(att.flags || '[]').filter(f => f !== 'auto_checkout'), 'adjusted'])];
-    await db.run(`UPDATE attendance SET status = ?, source = 'adjustment', check_in_at = ?, check_out_at = ?, late_minutes = ?, flags = ?, notes = ? WHERE id = ?`, status, inAt, outAt || null, late, JSON.stringify(flags), `Adjusted by request #${r.id}`, att.id);
+    await db.run(`UPDATE attendance SET status = ?, source = 'adjustment', check_in_at = ?, check_out_at = ?, late_minutes = ?, early_leave_minutes = ?, flags = ?, notes = ? WHERE id = ?`, status, inAt, outAt || null, late, early, JSON.stringify(flags), `Adjusted by request #${r.id}`, att.id);
   }
   if (outAt) {
     const breaks = (await db.get('SELECT COALESCE(SUM(minutes),0) m FROM breaks WHERE attendance_id = ?', att.id)).m;
@@ -183,6 +201,8 @@ async function applyAdjustment(r, payload, reviewer) {
   }
   await penalties.waive(r.user_id, r.start_date, ['absence', 'late', 'early_leave'], reviewer.id, `Adjustment request #${r.id}`);
   if (late > 0) await penalties.applyLate(r.user_id, att.id, r.start_date, late);
+  // The corrected sign-out may still be before the shift end: that is still an early leave.
+  if (early > 0) await penalties.applyEarlyLeave(r.user_id, att.id, r.start_date, early);
 }
 
 async function review(reqId, reviewer, decision, note) {

@@ -53,6 +53,13 @@ function assertRoleGrant(actor, role, change = false) {
   if (!P.isAdmin(actor) && (change || role !== 'employee')) throw forbidden('Only the system administrator assigns roles');
 }
 
+/** A manager must be a real employee: never the system administrator or developer account. */
+async function assertManager(mid) {
+  if (mid == null) return;
+  const m = await db.get('SELECT role FROM users WHERE id = ?', mid);
+  if (!m || !P.isStaff(m)) throw bad('invalid_manager', 'Choose an employee as the manager');
+}
+
 async function setUserLocations(userId, ids) {
   const list = [...new Set(ids)];
   await db.run('DELETE FROM user_locations WHERE user_id = ?', userId);
@@ -104,12 +111,17 @@ r.post('/employees', requirePerm('employees.add'), validate(z.object({ ...userFi
   if (!P.isAdmin(req.user) && (b.base_salary > 0 || b.allowances > 0)) throw forbidden('Only the system administrator sets salaries');
   const prob = passwordProblem(pw);
   if (prob) throw bad('weak_password', prob);
-  const newId = await db.insert(`INSERT INTO users(emp_code, name, email, phone, role, title, department_id, manager_id, default_location_id,
+  await assertManager(b.manager_id);
+  // One transaction: a bad location id must not leave a half-created account behind.
+  const newId = await db.tx(async () => {
+    const nid = await db.insert(`INSERT INTO users(emp_code, name, email, phone, role, title, department_id, manager_id, default_location_id,
       base_salary, allowances, hire_date, avatar_color, status, password_hash, must_change_password,
       national_id, bank_name, bank_account, contract_type, contract_end_date, emergency_contact)
     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,?,?,?,?,?,?)`, b.emp_code, b.name, b.email, b.phone ?? null, b.role, b.title ?? null, b.department_id ?? null, b.manager_id ?? null, b.location_ids?.[0] ?? null, b.base_salary ?? 0, b.allowances ?? 0, b.hire_date ?? null, b.avatar_color ?? randomColor(), b.status ?? 'active', hashPassword(pw), b.national_id ?? null, b.bank_name ?? null, b.bank_account ?? null, b.contract_type ?? 'permanent', b.contract_end_date ?? null, b.emergency_contact ?? null);
-  await setUserLocations(newId, b.location_ids || []);
-  for (const f of ['base_salary', 'allowances']) if (b[f]) await db.run('INSERT INTO salary_changes(user_id, field, old_value, new_value, reason, changed_by) VALUES (?,?,?,?,?,?)', newId, f, null, b[f], 'Starting pay', req.user.id);
+    await setUserLocations(nid, b.location_ids || []);
+    for (const f of ['base_salary', 'allowances']) if (b[f]) await db.run('INSERT INTO salary_changes(user_id, field, old_value, new_value, reason, changed_by) VALUES (?,?,?,?,?,?)', nid, f, null, b[f], 'Starting pay', req.user.id);
+    return nid;
+  });
   await audit(req, 'employee.create', 'user', newId, { role: b.role, base_salary: b.base_salary ?? 0, allowances: b.allowances ?? 0 });
   res.status(201).json({ ok: true, id: newId, temporary_password: pw });
 });
@@ -119,6 +131,7 @@ r.patch('/employees/:id', requirePerm('employees.edit'), validate(z.object({ ...
   const { pay_reason: payReason, location_ids: locationIds, ...b } = req.body;
   if (b.role && b.role !== u.role) assertRoleGrant(req.user, b.role, true);
   if (b.manager_id === u.id) throw bad('invalid_manager', 'An employee cannot manage themselves');
+  await assertManager(b.manager_id);
   // Only real changes count (the edit form sends every field, changed or not).
   const payChanges = ['base_salary', 'allowances'].filter(f => b[f] !== undefined && Number(b[f]) !== Number(u[f]));
   if (u.id === req.user.id && ((b.role && b.role !== u.role) || (b.status && b.status !== u.status) || payChanges.length)) {
@@ -237,11 +250,13 @@ r.get('/departments', async (_req, res) => {
 });
 const deptSchema = z.object({ name: z.string().trim().min(2).max(120), name_ar: z.string().trim().max(120).optional().nullable(), manager_id: z.number().int().positive().optional().nullable() });
 r.post('/departments', requireRole('admin'), validate(deptSchema), async (req, res) => {
+  await assertManager(req.body.manager_id);
   const nid = await db.insert('INSERT INTO departments(name, name_ar, manager_id) VALUES (?,?,?)', req.body.name, req.body.name_ar ?? null, req.body.manager_id ?? null);
   await audit(req, 'department.create', 'department', nid);
   res.status(201).json({ ok: true, id: nid });
 });
 r.patch('/departments/:id', requireRole('admin'), validate(deptSchema.partial()), async (req, res) => {
+  await assertManager(req.body.manager_id);
   const cols = Object.keys(req.body);
   if (cols.length) await db.run(`UPDATE departments SET ${cols.map(c => `${c} = ?`).join(', ')} WHERE id = ?`, ...cols.map(c => req.body[c] ?? null), id(req.params.id));
   await audit(req, 'department.update', 'department', req.params.id);

@@ -31,6 +31,7 @@ export const MESSAGES = {
   'Choose a leave type': 'اختار نوع الإجازة',
   'Unknown leave type': 'نوع إجازة غير معروف',
   'An employee cannot manage themselves': 'الموظف مينفعش يكون مدير نفسه',
+  'Choose an employee as the manager': 'اختار موظف يكون هو المدير (مدير النظام والمطور مش موظفين)',
   'End date is before start date': 'تاريخ النهاية قبل تاريخ البداية',
   'Range is too long (max 60 days)': 'الفترة طويلة (أقصى حد 60 يوم)',
   'Shift not found': 'الوردية مش موجودة',

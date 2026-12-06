@@ -59,10 +59,14 @@ function permsOf(user) {
 }
 const can = (user, perm) => permsOf(user).has(perm);
 
-/** Active people holding all the given permissions (e.g. who should be told about a new request). */
+/**
+ * Active employees holding all the given permissions (e.g. who should be told about a new request).
+ * The system administrator and developer have no notification inbox (they only use their panels,
+ * where the dashboard shows what is waiting), so they are never included.
+ */
 async function holders(...perms) {
   const db = require('../db');
-  const users = await db.all("SELECT id, role, permissions FROM users WHERE status = 'active' AND role != 'developer'");
+  const users = await db.all(`SELECT id, role, permissions FROM users WHERE status = 'active' AND ${staffSql()}`);
   return users.filter(u => { const p = permsOf(u); return perms.every(x => p.has(x)); }).map(u => u.id);
 }
 

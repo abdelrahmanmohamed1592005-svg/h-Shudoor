@@ -107,9 +107,12 @@ async function generate(month, actorId) {
     if (run?.status === 'finalized') throw conflict('finalized', 'This payroll month is finalized and cannot be changed');
     await db.run('DELETE FROM payslips WHERE run_id = ?', run.id);
     const { from, to } = T.monthBounds(month);
-    // Everyone active, plus anyone deactivated during the month (final settlement).
+    // Everyone active, plus anyone deactivated during the month (final settlement): they may have
+    // worked days, or end-of-service dues (approved bonuses/deductions) even with no attendance.
     const users = await db.all(`SELECT * FROM users WHERE role NOT IN ('admin','developer') AND (hire_date IS NULL OR hire_date <= ?)
-      AND (status = 'active' OR EXISTS (SELECT 1 FROM attendance a WHERE a.user_id = users.id AND a.date BETWEEN ? AND ?))`, to, from, to);
+      AND (status = 'active'
+        OR EXISTS (SELECT 1 FROM attendance a WHERE a.user_id = users.id AND a.date BETWEEN ? AND ?)
+        OR EXISTS (SELECT 1 FROM payroll_adjustments pa WHERE pa.user_id = users.id AND pa.month = ? AND pa.status = 'approved'))`, to, from, to, month);
     for (const u of users) {
       const s = await computeFor(u, month);
       await db.run(`INSERT INTO payslips(run_id, user_id, ${COLS.join(',')}, details) VALUES (?,?,${COLS.map(() => '?').join(',')},?)`, run.id, u.id, ...COLS.map(c => s[c]), JSON.stringify(s.details));

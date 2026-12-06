@@ -226,12 +226,21 @@ async function deleteRecord({ outlet }) {
 }
 
 async function deletedArchive({ outlet }) {
-  const d = await api('/dev/records/deleted');
-  mount(outlet, html`<div dir="rtl"><h1>أرشيف المحذوفات</h1>
-    <p class="muted mb">كل حاجة اتمسحت: اتمسحت إمتى، ومين مسحها، وليه. الأرشيف ده محدش يقدر يمسح منه.</p>
-    ${table([['التاريخ', x => fmtDateTime(x.created_at)], ['الجدول', x => html`<span dir="ltr">${x.table_name}</span>`], ['رقم السجل', x => x.record_id],
-      ['مرتبط اتمسح معاه', x => x.linked], ['مسحه', x => x.deleted_by_name], ['السبب', x => x.reason], ['', x => html`<button class="btn ghost sm" data-action="view" data-b="${x.batch}">عرض</button>`]], d.items)}</div>`);
+  const items = [];
+  let more = false;
+  const load = async () => {
+    const last = items[items.length - 1];
+    const d = await api('/dev/records/deleted' + (last ? '?before=' + last.id : ''));
+    items.push(...d.items); more = d.items.length === 100;
+    mount(outlet, html`<div dir="rtl"><h1>أرشيف المحذوفات</h1>
+      <p class="muted mb">كل حاجة اتمسحت: اتمسحت إمتى، ومين مسحها، وليه. الأرشيف ده محدش يقدر يمسح منه.</p>
+      ${table([['التاريخ', x => fmtDateTime(x.created_at)], ['الجدول', x => html`<span dir="ltr">${x.table_name}</span>`], ['رقم السجل', x => x.record_id],
+        ['مرتبط اتمسح معاه', x => x.linked], ['مسحه', x => x.deleted_by_name], ['السبب', x => x.reason], ['', x => html`<button class="btn ghost sm" data-action="view" data-b="${x.batch}">عرض</button>`]], items)}
+      ${more ? html`<div class="mt"><button class="btn ghost" data-action="more">اعرض الأقدم</button></div>` : ''}</div>`);
+  };
+  await load();
   onAction(outlet, {
+    more: async () => { await load(); },
     view: async (el) => {
       const r = await api('/dev/records/deleted/' + el.dataset.b);
       modal(html`<div dir="rtl"><h3>نسخة من اللي اتمسح</h3>${r.items.map(x => html`<div class="mt"><b dir="ltr">${x.table_name} #${x.record_id}</b>${x.is_main ? ' (السجل الأساسي)' : ''}

@@ -180,6 +180,8 @@ async function checkPosition(user, sc, pos, remote) {
       flags.push('outside_geofence');
     }
   }
+  // The shift and the employee have no work place at all: accepted from anywhere, but marked for review.
+  if (!remote && Array.isArray(sc.locations) && !sc.locations.configured) flags.push('no_location');
   if (remote) flags.push('remote');
   // Impossible travel: compare against the user's previous recorded fix.
   const last = await db.get(`
@@ -270,10 +272,7 @@ async function checkOut(user, input, req) {
     await db.run(`UPDATE attendance SET check_out_at=?, out_lat=?, out_lng=?, out_accuracy=?, out_distance_m=?, out_location_id=?, out_selfie_id=?,
         out_device_id=?, out_ip=?, early_leave_minutes=?, break_minutes=?, worked_minutes=?, flags=? WHERE id=?`, now.toISOString(), input.lat, input.lng, input.accuracy, distance, locationId, selfieId, dev.id, req.ip, early, breakMinutes, worked, JSON.stringify([...new Set(allFlags)]), att.id);
     if (early > 0) await penalties.applyEarlyLeave(user.id, att.id, sc.date, early);
-    if (breakMinutes > sc.shift.break_minutes) {
-      await penalties.add({ userId: user.id, attendanceId: att.id, date: sc.date, rule: 'break_overrun',
-        reason: `Breaks took ${breakMinutes} min (allowed ${sc.shift.break_minutes})`, days: settings.get().penalties.enabled ? settings.get().penalties.break_overrun_days : 0 });
-    }
+    await penalties.applyBreakOverrun(user.id, att.id, sc.date, breakMinutes, sc.shift.break_minutes);
     return publicAttendance(await db.get('SELECT * FROM attendance WHERE id = ?', att.id));
   });
 }

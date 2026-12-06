@@ -110,32 +110,57 @@ const rowsWhere = (table, col, values) => values.length
  * (set null), and rows that block it (restrict / no action).
  */
 async function plan(table, row) {
-  const removed = []; const unlinked = []; const blockers = [];
-  const seen = new Set();
   const pks = new Map((await tables()).map(t => [t.name, t.pk]));
-  async function walk(tbl, rows, depth) {
+  const keyOf = (tbl, r0) => tbl + ':' + JSON.stringify(pks.has(tbl) ? r0[pks.get(tbl)] : r0);
+  const fkCache = new Map();
+  const fksOf = async (tbl) => { if (!fkCache.has(tbl)) fkCache.set(tbl, await refsTo(tbl)); return fkCache.get(tbl); };
+
+  // 1) Everything the database will delete with it (ON DELETE CASCADE, followed all the way down).
+  //    This must be complete BEFORE classifying anything else: a row reached first through a
+  //    SET NULL link may still be deleted through a cascade link, and then it must be archived.
+  const gone = new Set([keyOf(table, row)]);
+  const removed = [];
+  const groups = [{ table, rows: [row] }]; // every deleted row, grouped by table
+  let level = [{ table, rows: [row] }];
+  for (let depth = 0; level.length; depth++) {
     if (depth > 8) throw bad('too_deep', 'Too many linked levels to delete safely');
-    for (const fk of await refsTo(tbl)) {
-      const vals = [...new Set(rows.map(r0 => r0[fk.parent_col]).filter(v => v != null))];
-      const kids = (await rowsWhere(fk.child, fk.child_col, vals)).filter(k => {
-        const key = fk.child + ':' + JSON.stringify(pks.has(fk.child) ? k[pks.get(fk.child)] : k);
-        if (seen.has(key)) return false; seen.add(key); return true;
-      });
-      if (!kids.length) continue;
-      if (fk.action === 'c') {
-        for (const k of kids) removed.push({ table: fk.child, id: pks.has(fk.child) ? String(k[pks.get(fk.child)]) : '', data: clean(k) });
+    const next = [];
+    for (const g of level) {
+      for (const fk of await fksOf(g.table)) {
+        if (fk.action !== 'c') continue;
+        const vals = [...new Set(g.rows.map(r0 => r0[fk.parent_col]).filter(v => v != null))];
+        const kids = (await rowsWhere(fk.child, fk.child_col, vals)).filter(k => !gone.has(keyOf(fk.child, k)));
+        if (!kids.length) continue;
+        for (const k of kids) {
+          gone.add(keyOf(fk.child, k));
+          removed.push({ table: fk.child, id: pks.has(fk.child) ? String(k[pks.get(fk.child)]) : '', data: clean(k) });
+        }
         if (removed.length > 20000) throw bad('too_many', 'This would delete too many linked records at once');
-        await walk(fk.child, kids, depth + 1);
-      } else if (fk.action === 'n' || fk.action === 'd') {
-        unlinked.push({ table: fk.child, column: fk.child_col, count: kids.length, ids: pks.has(fk.child) ? kids.slice(0, 500).map(k => k[pks.get(fk.child)]) : [] });
-      } else {
-        blockers.push({ table: fk.child, column: fk.child_col, count: kids.length });
+        next.push({ table: fk.child, rows: kids });
+        groups.push({ table: fk.child, rows: kids });
       }
     }
+    level = next;
   }
-  seen.add(table + ':' + JSON.stringify(row[(await tableOf(table)).pk]));
-  await walk(table, [row], 0);
-  return { removed, unlinked, blockers };
+
+  // 2) Rows that stay but point at something being deleted: they lose the link (SET NULL / DEFAULT),
+  //    or they block the deletion (RESTRICT / NO ACTION).
+  const unlinked = new Map(); const blockers = new Map();
+  for (const g of groups) {
+    for (const fk of await fksOf(g.table)) {
+      if (fk.action === 'c') continue;
+      const vals = [...new Set(g.rows.map(r0 => r0[fk.parent_col]).filter(v => v != null))];
+      const kids = (await rowsWhere(fk.child, fk.child_col, vals)).filter(k => !gone.has(keyOf(fk.child, k)));
+      if (!kids.length) continue;
+      const bucket = (fk.action === 'n' || fk.action === 'd') ? unlinked : blockers;
+      const k = fk.child + '.' + fk.child_col;
+      const cur = bucket.get(k) || { table: fk.child, column: fk.child_col, count: 0, ids: [] };
+      cur.count += kids.length;
+      if (pks.has(fk.child)) cur.ids.push(...kids.map(x => x[pks.get(fk.child)]).slice(0, Math.max(0, 500 - cur.ids.length)));
+      bucket.set(k, cur);
+    }
+  }
+  return { removed, unlinked: [...unlinked.values()], blockers: [...blockers.values()].map(({ ids: _i, ...b }) => b) };
 }
 const summary = (list) => Object.entries(list.reduce((m, x) => ((m[x.table] = (m[x.table] || 0) + (x.count || 1)), m), {})).map(([table, count]) => ({ table, count }));
 
