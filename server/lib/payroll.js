@@ -1,0 +1,147 @@
+'use strict';
+// Payroll engine. Every figure is derived from source records so a draft can be recalculated at any time;
+// finalizing freezes the month (see locks.js) and books loan repayments.
+const db = require('../db');
+const settings = require('./settings');
+const T = require('./time');
+const { conflict } = require('./errors');
+const { notify } = require('./notify');
+
+const r2 = (n) => Math.round((n + Number.EPSILON) * 100) / 100;
+
+/** Annual progressive tax → monthly amount. Brackets: [{ up_to: number|null, rate: percent }]. */
+function monthlyIncomeTax(monthlyTaxable, cfg) {
+  const annual = Math.max(0, monthlyTaxable * 12 - (cfg.tax_annual_exemption || 0));
+  let tax = 0, lower = 0;
+  for (const b of cfg.tax_brackets || []) {
+    const upper = b.up_to == null ? Infinity : b.up_to;
+    if (annual > lower) tax += (Math.min(annual, upper) - lower) * (b.rate / 100);
+    lower = upper;
+    if (annual <= upper) break;
+  }
+  return r2(tax / 12);
+}
+
+/** UTC bounds of a local month, for timestamp columns (e.g. approval time). */
+function monthInstantBounds(month, tz) {
+  const { from, to } = T.monthBounds(month);
+  return { start: T.zonedToUtc(tz, from, '00:00').toISOString(), end: T.zonedToUtc(tz, T.addDays(to, 1), '00:00').toISOString() };
+}
+
+function computeFor(user, month) {
+  const s = settings.get();
+  const cfg = s.payroll;
+  const { from, to } = T.monthBounds(month);
+  const { start, end } = monthInstantBounds(month, s.timezone);
+  const dayRate = user.base_salary / cfg.days_per_month;
+  const hourRate = dayRate / cfg.hours_per_day;
+  const one = (sql, ...p) => Object.values(db.prepare(sql).get(...p))[0] || 0;
+
+  const penaltyDays = one(`SELECT SUM(days) FROM penalties WHERE user_id=? AND status='active' AND date BETWEEN ? AND ?`, user.id, from, to);
+  const absentDays = one(`SELECT COUNT(*) FROM attendance WHERE user_id=? AND status='absent' AND date BETWEEN ? AND ?`, user.id, from, to);
+  // Unpaid leave: count only the days of each approved request that fall inside this month.
+  let unpaidDays = 0;
+  const weekend = s.attendance.weekend_days || [];
+  const hol = new Set(db.prepare('SELECT date FROM holidays WHERE date BETWEEN ? AND ?').all(from, to).map(h => h.date));
+  for (const r of db.prepare(`SELECT r.start_date, r.end_date FROM requests r JOIN leave_types lt ON lt.id = r.leave_type_id
+      WHERE r.user_id=? AND r.type='leave' AND r.status='approved' AND lt.paid = 0 AND r.start_date <= ? AND r.end_date >= ?`).all(user.id, to, from)) {
+    unpaidDays += T.dateRange(r.start_date < from ? from : r.start_date, r.end_date > to ? to : r.end_date)
+      .filter(d => !weekend.includes(T.weekday(d)) && !hol.has(d)).length;
+  }
+  // Claims and overtime are paid in the month they are APPROVED, so a late approval is never lost.
+  const claims = one(`SELECT SUM(amount) FROM requests WHERE user_id=? AND type='claim' AND status='approved' AND reviewed_at >= ? AND reviewed_at < ?`, user.id, start, end);
+  const otHours = one(`SELECT SUM(hours) FROM requests WHERE user_id=? AND type='overtime' AND status='approved' AND reviewed_at >= ? AND reviewed_at < ?`, user.id, start, end);
+  const worked = one(`SELECT SUM(worked_minutes) FROM attendance WHERE user_id=? AND date BETWEEN ? AND ?`, user.id, from, to);
+  const adj = db.prepare(`SELECT kind, amount, reason FROM payroll_adjustments WHERE user_id=? AND month=? AND status='approved'`).all(user.id, month);
+  const bonuses = adj.filter(a => a.kind === 'bonus').reduce((x, a) => x + a.amount, 0);
+  const otherDed = adj.filter(a => a.kind === 'deduction').reduce((x, a) => x + a.amount, 0);
+
+  const slip = {
+    base: r2(user.base_salary), allowances: r2(user.allowances), bonuses: r2(bonuses), claims: r2(claims),
+    overtime: r2(otHours * hourRate * cfg.overtime_multiplier),
+    penalty_deduction: r2(penaltyDays * dayRate),
+    absence_deduction: cfg.deduct_absent_day ? r2(absentDays * dayRate) : 0,
+    unpaid_leave_deduction: r2(unpaidDays * dayRate),
+    other_deductions: r2(otherDed),
+  };
+  slip.gross = r2(slip.base + slip.allowances + slip.bonuses + slip.claims + slip.overtime);
+
+  let insurable = user.base_salary;
+  if (cfg.insurable_min > 0) insurable = Math.max(insurable, cfg.insurable_min);
+  if (cfg.insurable_max > 0) insurable = Math.min(insurable, cfg.insurable_max);
+  slip.social_insurance = cfg.social_insurance_enabled ? r2(insurable * cfg.social_insurance_rate) : 0;
+  // Claims are reimbursements, not income: excluded from the taxable base.
+  const taxable = slip.gross - slip.claims - slip.social_insurance - slip.penalty_deduction - slip.absence_deduction - slip.unpaid_leave_deduction - slip.other_deductions;
+  slip.income_tax = cfg.income_tax_enabled ? monthlyIncomeTax(Math.max(0, taxable), cfg) : 0;
+
+  const before = slip.gross - slip.penalty_deduction - slip.absence_deduction - slip.unpaid_leave_deduction - slip.other_deductions - slip.social_insurance - slip.income_tax;
+  // Loan installments come last and are capped so the net never goes negative; the rest rolls to later months.
+  const loans = [];
+  let room = Math.max(0, before);
+  for (const l of db.prepare(`SELECT * FROM loans WHERE user_id=? AND status='active' AND start_month <= ? ORDER BY id`).all(user.id, month)) {
+    const already = one('SELECT SUM(amount) FROM loan_payments WHERE loan_id = ? AND month = ?', l.id, month); // re-generation after finalize is blocked; defensive
+    const due = r2(Math.min(l.installment_amount, l.principal - l.paid_amount) - already);
+    const take = r2(Math.min(due, room));
+    if (take > 0) { loans.push({ loan_id: l.id, amount: take, due }); room = r2(room - take); }
+    else if (due > 0) loans.push({ loan_id: l.id, amount: 0, due });
+  }
+  slip.loan_deduction = r2(loans.reduce((x, l) => x + l.amount, 0));
+  slip.net = r2(Math.max(0, before - slip.loan_deduction));
+  slip.details = {
+    penalty_days: r2(penaltyDays), absent_days: absentDays, unpaid_leave_days: unpaidDays, overtime_hours: otHours,
+    worked_hours: r2(worked / 60), day_rate: r2(dayRate), hour_rate: r2(hourRate), insurable: r2(insurable), taxable: r2(Math.max(0, taxable)),
+    adjustments: adj, loans, shortfall: before < 0 ? r2(-before) : 0,
+  };
+  return slip;
+}
+
+const COLS = ['base', 'allowances', 'bonuses', 'claims', 'overtime', 'gross', 'penalty_deduction', 'absence_deduction', 'unpaid_leave_deduction',
+  'other_deductions', 'social_insurance', 'income_tax', 'loan_deduction', 'net'];
+
+/** Create or recalculate a draft run. Finalized runs are immutable. */
+function generate(month, actorId) {
+  return db.tx(() => {
+    let run = db.prepare('SELECT * FROM payroll_runs WHERE month = ?').get(month);
+    if (run?.status === 'finalized') throw conflict('finalized', 'This payroll month is finalized and cannot be changed');
+    if (!run) {
+      const id = db.prepare('INSERT INTO payroll_runs(month, created_by) VALUES (?,?)').run(month, actorId).lastInsertRowid;
+      run = db.prepare('SELECT * FROM payroll_runs WHERE id = ?').get(id);
+    }
+    db.prepare('DELETE FROM payslips WHERE run_id = ?').run(run.id);
+    const ins = db.prepare(`INSERT INTO payslips(run_id, user_id, ${COLS.join(',')}, details) VALUES (?,?,${COLS.map(() => '?').join(',')},?)`);
+    const { from, to } = T.monthBounds(month);
+    // Everyone active, plus anyone deactivated during the month (final settlement).
+    const users = db.prepare(`SELECT * FROM users WHERE role != 'developer' AND (hire_date IS NULL OR hire_date <= ?)
+      AND (status = 'active' OR EXISTS (SELECT 1 FROM attendance a WHERE a.user_id = users.id AND a.date BETWEEN ? AND ?))`).all(to, from, to);
+    for (const u of users) {
+      const s = computeFor(u, month);
+      ins.run(run.id, u.id, ...COLS.map(c => s[c]), JSON.stringify(s.details));
+    }
+    return run;
+  });
+}
+
+/** Lock the month and book loan repayments exactly once. */
+function finalize(runId, actorId) {
+  return db.tx(() => {
+    const run = db.prepare('SELECT * FROM payroll_runs WHERE id = ?').get(runId);
+    if (!run) throw conflict('not_found', 'Payroll run not found');
+    if (run.status === 'finalized') throw conflict('finalized', 'Already finalized');
+    // Recalculate inside the same transaction so the frozen numbers match the source data exactly.
+    generate(run.month, actorId);
+    const slips = db.prepare('SELECT * FROM payslips WHERE run_id = ?').all(run.id);
+    for (const s of slips) {
+      for (const l of JSON.parse(s.details).loans || []) {
+        if (!(l.amount > 0)) continue;
+        db.prepare('INSERT INTO loan_payments(loan_id, run_id, month, amount) VALUES (?,?,?,?)').run(l.loan_id, run.id, run.month, l.amount);
+        db.prepare("UPDATE loans SET paid_amount = ROUND(paid_amount + ?, 2), status = CASE WHEN ROUND(paid_amount + ?, 2) >= principal THEN 'closed' ELSE status END WHERE id = ?")
+          .run(l.amount, l.amount, l.loan_id);
+      }
+    }
+    db.prepare("UPDATE payroll_runs SET status = 'finalized', finalized_by = ?, finalized_at = ? WHERE id = ?").run(actorId, T.nowIso(), run.id);
+    for (const s of slips) notify(s.user_id, `Payslip for ${run.month} is ready`, null, '/app/#/payroll');
+    return run;
+  });
+}
+
+module.exports = { computeFor, generate, finalize, monthlyIncomeTax, COLS };
