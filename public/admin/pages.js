@@ -4,7 +4,7 @@ import {
 } from '/shared/core.js';
 import { icon } from '/shared/icons.js';
 import { table, person, badge, formModal, stackedBars, makeMap, csvDownloadUrl, avatar } from './ui.js';
-import { S, can } from './state.js';
+import { S, can, has, isAdmin } from './state.js';
 
 const go = (h) => S.router.navigate(h);
 const reload = () => S.router.go();
@@ -140,7 +140,7 @@ async function attendanceDetail(id) {
       <a class="btn ghost sm" target="_blank" rel="noopener noreferrer" href="https://www.openstreetmap.org/?mlat=${v.lat}&mlon=${v.lng}#map=17/${v.lat}/${v.lng}">${t('Map')}</a></div>`)}` : ''}
     ${d.penalties.length ? html`<h4 class="mt">${t('Penalties')}</h4>${d.penalties.map(p => html`<div class="row between small"><span>${p.reason}</span><span>${fmtNum(p.days)} ${t('day(s)')} ${badge(p.status === 'waived' ? 'waived' : 'bad', t(p.status))}</span></div>`)}` : ''}
     ${a.notes ? html`<p class="small muted mt">${a.notes}</p>` : ''}
-    ${can('hr') ? html`<div class="row end gap mt"><button class="btn ghost" id="edit">${icon('edit', 18)} ${t('Edit')}</button></div>` : ''}`, { wide: true, onClose: () => mp?.remove() });
+    ${has('attendance.edit') ? html`<div class="row end gap mt"><button class="btn ghost" id="edit">${icon('edit', 18)} ${t('Edit')}</button></div>` : ''}`, { wide: true, onClose: () => mp?.remove() });
   let mp = null;
   try {
     const center = d.shift?.lat ? [d.shift.lat, d.shift.lng] : a.in_lat ? [a.in_lat, a.in_lng] : [30.05, 31.35];
@@ -192,10 +192,10 @@ export async function requests({ outlet, query }) {
       <div class="row between gap wrap">${person(r, r.department)}<div class="row gap-s">${badge('info', t(r.type))}${badge(r.status)}</div></div>
       <div class="req-meta">${details(r)}</div><p class="req-reason">${r.reason}</p>
       ${r.attachment_id ? html`<a class="btn ghost sm" href="/api/files/${r.attachment_id}" target="_blank" rel="noopener">${icon('doc', 16)} ${t('Attachment')}</a>` : ''}
-      ${r.status === 'pending' ? html`<div class="row end gap mt-s">
+      ${r.status === 'pending' && has(r.type === 'advance' ? 'requests.review_advance' : 'requests.review') ? html`<div class="row end gap mt-s">
           <button class="btn ghost sm" data-action="reject" data-id="${r.id}">${icon('x', 16)} ${t('Reject')}</button>
           <button class="btn ok sm" data-action="approve" data-id="${r.id}">${icon('check', 16)} ${t('Approve')}</button></div>`
-        : html`<div class="tiny muted mt-s">${r.reviewer ? `${t('Reviewed by')} ${r.reviewer}` : ''} ${r.reviewed_at ? `· ${fmtDateTime(r.reviewed_at)}` : ''} ${r.review_note ? `· ${r.review_note}` : ''}</div>`}
+        : r.status === 'pending' ? '' : html`<div class="tiny muted mt-s">${r.reviewer ? `${t('Reviewed by')} ${r.reviewer}` : ''} ${r.reviewed_at ? `· ${fmtDateTime(r.reviewed_at)}` : ''} ${r.review_note ? `· ${r.review_note}` : ''}</div>`}
       <div class="tiny muted">${t('Submitted')} ${relTime(r.created_at)}</div></article>`)
     : html`<div class="empty card">${icon('doc', 44)}<div>${t('No requests')}</div></div>`}</div>`);
   $('#type').onchange = (e) => go('/requests' + qs({ status, type: e.target.value }));
@@ -231,7 +231,7 @@ export async function schedules({ outlet, query }) {
       <div class="row gap">
         <select class="input w-auto" id="dept"><option value="">${t('All departments')}</option>${lk.departments.map(x => html`<option value="${x.id}" ${String(query.department_id) === String(x.id) ? 'selected' : ''}>${loc(x, 'name')}</option>`)}</select>
         <button class="btn danger sm hidden" data-action="del" id="delbtn">${icon('trash', 16)} ${t('Delete selected')}</button>
-        <button class="btn primary" data-action="assign">${icon('plus', 18)} ${t('Assign shifts')}</button></div></div>
+        ${has('schedules.manage') ? html`<button class="btn primary" data-action="assign">${icon('plus', 18)} ${t('Assign shifts')}</button>` : ''}</div></div>
     <div class="card p0 roster-wrap"><table class="roster"><thead><tr><th>${t('Employee')}</th>${days.map(dd => html`<th class="${dd === today ? 'today' : ''}">${WD()[weekday(dd)]}<br><small>${fmtDate(dd, { day: 'numeric', month: 'short' })}</small></th>`)}</tr></thead>
       <tbody>${emps.map(e => html`<tr><td>${person(e, e.title)}</td>${days.map(dd => html`<td class="${dd === today ? 'today' : ''}">
         ${(byKey[`${e.id}|${dd}`] || []).map(s => html`<label class="chip" style="--c:${s.color}" title="${s.shift}">
@@ -273,7 +273,7 @@ export async function employees({ outlet, query }) {
   mount(outlet, html`<div class="row between wrap gap mb">
       <div class="row gap wrap"><label class="search-box">${icon('search', 18)}<input class="input" id="q" placeholder="${t('Search name, email, code')}" value="${query.q || ''}"></label>
         <select class="input w-auto" id="st"><option value="">${t('All')}</option><option value="active" ${query.status === 'active' ? 'selected' : ''}>${t('Active')}</option><option value="inactive" ${query.status === 'inactive' ? 'selected' : ''}>${t('Inactive')}</option></select></div>
-      ${can('hr') ? html`<button class="btn primary" data-action="add">${icon('plus', 18)} ${t('Add employee')}</button>` : ''}</div>
+      ${has('employees.add') ? html`<button class="btn primary" data-action="add">${icon('plus', 18)} ${t('Add employee')}</button>` : ''}</div>
     <div class="card p0">${table([
       { label: t('Employee'), render: (u) => person(u, u.email) },
       { label: t('Code'), render: (u) => u.emp_code },
@@ -291,25 +291,28 @@ export async function employees({ outlet, query }) {
 
 async function employeeForm(u, lk) {
   const emps = (await api('/admin/employees')).items;
-  const roles = ['employee', 'manager', 'hr', 'admin', 'developer'].filter(r => can(r === 'developer' ? 'developer' : r === 'admin' ? 'admin' : 'hr'));
+  const roles = ['employee', 'manager', 'hr', 'admin', 'developer'].filter(r => r === 'developer' ? can('developer') : isAdmin());
   formModal(u ? t('Edit employee') : t('Add employee'), [
     { name: 'name', label: t('Full name'), required: true, half: true }, { name: 'emp_code', label: t('Employee code'), required: true, half: true },
     { name: 'email', label: t('Email'), type: 'email', required: true, half: true, dir: 'ltr' }, { name: 'phone', label: t('Phone'), half: true, dir: 'ltr' },
-    { name: 'title', label: t('Job title'), half: true }, { name: 'role', label: t('Role'), type: 'select', options: roles.map(r => [r, t(r)]), half: true },
+    { name: 'title', label: t('Job title'), half: true },
+    // Roles and pay are system basics: only the system administrator sets them.
+    ...(isAdmin() ? [{ name: 'role', label: t('Role'), type: 'select', options: roles.map(r => [r, t(r)]), half: true }] : []),
     { name: 'department_id', label: t('Department'), type: 'nullint', options: lk.departments.map(x => [x.id, loc(x, 'name')]), half: true },
     { name: 'manager_id', label: t('Direct manager'), type: 'nullint', options: emps.filter(e => e.id !== u?.id && ['manager', 'hr', 'admin'].includes(e.role)).map(e => [e.id, e.name]), half: true },
     { name: 'default_location_id', label: t('Default location'), type: 'nullint', options: lk.locations.map(l => [l.id, l.name]), half: true },
     { name: 'hire_date', label: t('Hire date'), type: 'date', half: true, optional: true },
-    { name: 'base_salary', label: `${t('Basic salary')} (${cur()})`, type: 'number', step: '0.01', min: 0, half: true },
-    { name: 'allowances', label: `${t('Allowances')} (${cur()})`, type: 'number', step: '0.01', min: 0, half: true },
+    ...(isAdmin() ? [{ name: 'base_salary', label: `${t('Basic salary')} (${cur()})`, type: 'number', step: '0.01', min: 0, half: true },
+      { name: 'allowances', label: `${t('Allowances')} (${cur()})`, type: 'number', step: '0.01', min: 0, half: true }] : []),
     { name: 'contract_type', label: t('Contract type'), type: 'select', options: ['permanent', 'fixed_term', 'probation', 'part_time', 'intern'].map(c => [c, t(c)]), half: true },
     { name: 'contract_end_date', label: t('Contract end date'), type: 'date', half: true, optional: true },
     { name: 'national_id', label: t('National ID'), half: true, dir: 'ltr', optional: true }, { name: 'emergency_contact', label: t('Emergency contact'), half: true, optional: true },
     { name: 'bank_name', label: t('Bank'), half: true, optional: true }, { name: 'bank_account', label: t('Account / IBAN'), half: true, dir: 'ltr', optional: true },
     ...(u ? [{ name: 'status', label: t('Status'), type: 'select', options: [['active', t('Active')], ['inactive', t('Inactive')]], half: true },
-        { name: 'pay_reason', label: t('Reason for salary change (required if you change the salary or allowances)'), type: 'textarea', optional: true }]
+        ...(isAdmin() ? [{ name: 'pay_reason', label: t('Reason for salary change (required if you change the salary or allowances)'), type: 'textarea', optional: true }] : [])]
       : [{ name: 'password', label: t('Initial password (leave empty to generate)'), type: 'text', half: true, optional: true, dir: 'ltr' }]),
   ], u || { role: 'employee', base_salary: 0, allowances: 0 }, async (v) => {
+    if (!isAdmin()) { delete v.base_salary; delete v.allowances; if (u) delete v.role; else v.role = 'employee'; }
     for (const k of ['phone', 'title', 'hire_date', 'contract_end_date', 'national_id', 'bank_name', 'bank_account', 'emergency_contact']) if (v[k] === '' || v[k] === undefined) v[k] = null;
     if (u) {
       if (!v.pay_reason) delete v.pay_reason;
@@ -328,9 +331,26 @@ function showPassword(who, pw) {
     <div class="pw-box" dir="ltr">${pw}</div><div class="row end mt"><button class="btn primary" data-close>${t('Done')}</button></div>`);
 }
 
+/** What this person may do (system administrator only): ready-made by role, adjustable one by one. */
+function permissionsCard(u, list) {
+  const ar = getLangAr();
+  const groups = [['scope', 'Who they can see'], ['attendance', 'Attendance & shifts'], ['requests', 'Requests'], ['penalties', 'Penalties'],
+    ['money', 'Money'], ['employees', 'Employees'], ['other', 'Other']];
+  if (u.is_admin) return html`<section class="card mt"><h3 class="mb">${t('Permissions')}</h3><div class="small">${t('The system administrator always has every permission and is the only one who sets up the system basics.')}</div></section>`;
+  return html`<section class="card mt"><div class="row between wrap gap mb"><div><h3>${t('Permissions')}</h3>
+      <div class="tiny muted">${u.custom_permissions ? t('Customised by the system administrator') : t('Ready-made permissions of the role "{r}"', { r: t(u.role) })}</div></div>
+      <div class="row gap-s wrap"><button class="btn ghost sm" data-action="permrole">${t('Tick the role defaults')}</button>
+        ${u.custom_permissions ? html`<button class="btn ghost sm" data-action="permreset">${t('Back to role defaults')}</button>` : ''}
+        <button class="btn primary sm" data-action="permsave">${icon('check', 16)} ${t('Save permissions')}</button></div></div>
+    <div class="perm-grid">${groups.map(([g, gl]) => html`<div class="perm-group"><h4>${t(gl)}</h4>${list.items.filter(p => p.group === g).map(p => html`
+      <label class="perm-item"><input type="checkbox" data-perm="${p.key}" ${u.permissions.includes(p.key) ? 'checked' : ''}><span>${ar ? p.ar : p.en}</span></label>`)}</div>`)}</div>
+    <div class="tiny muted mt">${t('Setting up branches, shifts, holidays, leave types, departments, settings, salaries and permissions is reserved for the system administrator.')}</div></section>`;
+}
+
 export async function employee({ outlet, params }) {
-  const [d, lk, act] = await Promise.all([api('/admin/employees/' + Number(params.id)), lookups('departments', 'locations', 'leaveTypes'),
-    can('hr') ? api(`/admin/employees/${Number(params.id)}/activity`) : null]);
+  const [d, lk, act, permList] = await Promise.all([api('/admin/employees/' + Number(params.id)), lookups('departments', 'locations', 'leaveTypes'),
+    has('employees.salary_view', 'audit.view') ? api(`/admin/employees/${Number(params.id)}/activity`) : null,
+    isAdmin() ? api('/admin/permissions') : null]);
   const u = d.user;
   mount(outlet, html`<a href="#/employees" class="back-link">${icon('arrowL', 16, 'flip-rtl')} ${t('Employees')}</a>
     <div class="emp-head card"><div class="row gap">${avatar(u, 'lg')}<div><h2>${u.name}</h2><div class="muted">${u.title || ''} · ${u.emp_code}</div>
@@ -339,29 +359,30 @@ export async function employee({ outlet, params }) {
       <div class="row gap wrap"><a class="btn ghost sm" href="#/pay-items?user=${u.id}">${icon('star', 16)} ${t('Bonus / deduction')}</a>
         <a class="btn ghost sm" href="#/penalties">${icon('hourglass', 16)} ${t('Penalties')}</a>
         <a class="btn ghost sm" href="#/requests?status=">${icon('doc', 16)} ${t('Requests')}</a></div>
-      ${can('hr') ? html`<div class="row gap wrap"><button class="btn ghost sm" data-action="edit">${icon('edit', 16)} ${t('Edit')}</button>
-        <button class="btn ghost sm" data-action="reset">${icon('key', 16)} ${t('Reset password')}</button>
+      <div class="row gap wrap">${has('employees.edit') ? html`<button class="btn ghost sm" data-action="edit">${icon('edit', 16)} ${t('Edit')}</button>` : ''}
+        ${has('employees.security') ? html`<button class="btn ghost sm" data-action="reset">${icon('key', 16)} ${t('Reset password')}</button>
         <button class="btn ghost sm" data-action="unlock">${icon('lock', 16)} ${t('Unlock')}</button>
-        ${u.status === 'active' ? html`<button class="btn danger sm" data-action="settle">${icon('logout', 16)} ${t('End of service')}</button>` : ''}
-        <button class="btn ghost sm" data-action="revokeall">${icon('logout', 16)} ${t('Sign out everywhere')}</button>
-        <a class="btn ghost sm" href="#/attendance${qs({ user_id: u.id, from: addDays(todayIn(), -30), to: todayIn() })}">${icon('usercheck', 16)} ${t('Attendance')}</a></div>` : ''}</div>
+        <button class="btn ghost sm" data-action="revokeall">${icon('logout', 16)} ${t('Sign out everywhere')}</button>` : ''}
+        ${u.status === 'active' && has('settlement') ? html`<button class="btn danger sm" data-action="settle">${icon('logout', 16)} ${t('End of service')}</button>` : ''}
+        <a class="btn ghost sm" href="#/attendance${qs({ user_id: u.id, from: addDays(todayIn(), -30), to: todayIn() })}">${icon('usercheck', 16)} ${t('Attendance')}</a></div></div>
     <div class="grid-2">
       <section class="card"><h3 class="mb">${t('Devices')}</h3>${d.devices.length ? d.devices.map(dv => html`<div class="row between line">
           <div><b>${dv.label}</b> ${badge(dv.status === 'approved' ? 'ok' : dv.status)}<div class="tiny muted ellipsis maxw-l">${dv.user_agent || ''}</div><div class="tiny muted">${t('Last seen')} ${relTime(dv.last_seen_at)}</div></div>
-          ${can('hr') ? html`<div class="row gap-s">${dv.status !== 'approved' ? html`<button class="btn ok sm" data-action="dev" data-id="${dv.id}" data-s="approved">${t('Approve')}</button>` : ''}
+          ${has('employees.security') ? html`<div class="row gap-s">${dv.status !== 'approved' ? html`<button class="btn ok sm" data-action="dev" data-id="${dv.id}" data-s="approved">${t('Approve')}</button>` : ''}
             ${dv.status !== 'blocked' ? html`<button class="btn ghost sm" data-action="dev" data-id="${dv.id}" data-s="blocked">${t('Block')}</button>` : ''}
             <button class="icon-btn sm" data-action="dev" data-id="${dv.id}" data-s="deleted" title="${t('Delete')}">${icon('trash', 16)}</button></div>` : ''}</div>`)
         : html`<div class="muted small">${t('No devices yet. The first phone used for sign-in is approved automatically.')}</div>`}</section>
       <section class="card"><h3 class="mb">${t('Leave balances')}</h3>${d.balances.map(b => html`<div class="row between line"><span>${loc(b, 'name')} <span class="tiny muted">(${b.period_key})</span></span>
           <span class="row gap"><b>${fmtNum(b.remaining)}</b><span class="tiny muted">/ ${fmtNum(b.entitled)}</span>
-          ${can('hr') ? html`<button class="icon-btn sm" data-action="bal" data-lt="${b.leave_type_id}" data-pk="${b.period_key}" data-e="${b.entitled}" data-u="${b.used}">${icon('edit', 14)}</button>` : ''}</span></div>`)}</section>
+          ${isAdmin() ? html`<button class="icon-btn sm" data-action="bal" data-lt="${b.leave_type_id}" data-pk="${b.period_key}" data-e="${b.entitled}" data-u="${b.used}">${icon('edit', 14)}</button>` : ''}</span></div>`)}</section>
       <section class="card"><h3 class="mb">${t('Details')}</h3>
         ${[['Email', u.email], ['Phone', u.phone], ['Hire date', u.hire_date && fmtDate(u.hire_date)], ['Contract type', t(u.contract_type)], ['Contract end date', u.contract_end_date && fmtDate(u.contract_end_date)],
-          ['Basic salary', can('hr') ? fmtMoney(u.base_salary, cur()) : null], ['Allowances', can('hr') ? fmtMoney(u.allowances, cur()) : null],
+          ['Basic salary', has('employees.salary_view') ? fmtMoney(u.base_salary, cur()) : null], ['Allowances', has('employees.salary_view') ? fmtMoney(u.allowances, cur()) : null],
           ['National ID', u.national_id], ['Bank', u.bank_name], ['Account / IBAN', u.bank_account], ['Emergency contact', u.emergency_contact], ['Last login', u.last_login_at && fmtDateTime(u.last_login_at)]]
           .filter(x => x[1]).map(([l, v]) => html`<div class="row between line"><span class="muted">${t(l)}</span><b>${v}</b></div>`)}</section>
       <section class="card"><h3 class="mb">${t('Active sessions')}</h3>${d.sessions.length ? d.sessions.map(s => html`<div class="line"><div class="small ellipsis">${s.user_agent}</div><div class="tiny muted">${s.ip} · ${relTime(s.last_seen_at)}</div></div>`) : html`<div class="muted small">—</div>`}</section>
     </div>
+    ${permList ? permissionsCard(d.user, permList) : ''}
     ${act ? html`<div class="grid-2 mt">
       <section class="card"><h3 class="mb">${t('Salary history')}</h3>${act.salary.length ? act.salary.map(c => html`<div class="line">
           <div class="row between"><b>${t(c.field === 'base_salary' ? 'Basic salary' : 'Allowances')}: ${c.old_value == null ? '' : html`<span class="muted">${fmtMoney(c.old_value, cur())} → </span>`}${fmtMoney(c.new_value, cur())}</b>
@@ -395,6 +416,18 @@ export async function employee({ outlet, params }) {
         await api(`/admin/employees/${u.id}/balances`, { method: 'PUT', body: { leave_type_id: +el.dataset.lt, period_key: el.dataset.pk, ...v } }); reload(); return t('Saved');
       }),
     att: (el) => attendanceDetail(el.dataset.id),
+    permsave: async () => {
+      const chosen = [...outlet.querySelectorAll('[data-perm]')].filter(c => c.checked).map(c => c.dataset.perm);
+      const reason = await confirmBox(t('Save these permissions for {n}?', { n: u.name }), { input: t('Reason') });
+      if (!reason) return;
+      await api(`/admin/employees/${u.id}/permissions`, { method: 'PUT', body: { permissions: chosen, reason } }); toast(t('Saved'), 'ok'); reload();
+    },
+    permreset: async () => {
+      const reason = await confirmBox(t('Go back to the ready-made permissions of the role "{r}"?', { r: t(u.role) }), { input: t('Reason') });
+      if (!reason) return;
+      await api(`/admin/employees/${u.id}/permissions`, { method: 'PUT', body: { permissions: null, reason } }); toast(t('Saved'), 'ok'); reload();
+    },
+    permrole: () => { const def = permList.role_defaults[u.role] || []; outlet.querySelectorAll('[data-perm]').forEach(c => { c.checked = def.includes(c.dataset.perm); }); },
     settle: () => {
       const m = formModal(t('End of service settlement'), [
         { name: 'last_day', label: t('Last working day'), type: 'date', value: todayIn(), required: true, half: true },
@@ -426,13 +459,13 @@ export async function penaltiesPage({ outlet, query }) {
   const total = d.items.filter(p => p.status === 'active').reduce((s, p) => s + p.days, 0);
   mount(outlet, html`<div class="row between wrap gap mb"><div class="row gap"><input class="input w-auto" type="month" id="m" value="${month}">
       <span class="badge bad">${fmtNum(total)} ${t('days active')}</span></div>
-      <button class="btn primary" data-action="add">${icon('plus', 18)} ${t('Add penalty')}</button></div>
+      ${has('penalties.add') ? html`<button class="btn primary" data-action="add">${icon('plus', 18)} ${t('Add penalty')}</button>` : ''}</div>
     <div class="card p0">${table([
       { label: t('Employee'), render: (p) => person(p, p.emp_code) }, { label: t('Date'), render: (p) => fmtDate(p.date) },
       { label: t('Rule'), render: (p) => badge('', t(p.rule)) }, { label: t('Reason'), render: (p) => html`<span class="small">${p.reason}</span>` },
       { label: t('Days'), render: (p) => html`<b>${fmtNum(p.days)}</b>` },
       { label: t('Status'), render: (p) => p.status === 'waived' ? html`${badge('waived', t('Waived'))}<div class="tiny muted">${p.waive_reason || ''}</div>` : badge('bad', t('Active')) },
-      { label: '', render: (p) => p.status === 'active' ? html`<button class="btn ghost sm" data-action="waive" data-id="${p.id}">${t('Waive')}</button>` : '' },
+      { label: '', render: (p) => p.status === 'active' && has('penalties.waive') ? html`<button class="btn ghost sm" data-action="waive" data-id="${p.id}">${t('Waive')}</button>` : '' },
     ], d.items)}</div>`);
   $('#m').onchange = (e) => e.target.value && go('/penalties?month=' + e.target.value);
   onAction(outlet, {
@@ -454,7 +487,7 @@ export async function penaltiesPage({ outlet, query }) {
 export async function assignments({ outlet }) {
   const [d, { employees: emps }] = await Promise.all([api('/admin/assignments'), lookups('employees')]);
   const cols = [['todo', 'To do'], ['in_progress', 'In progress'], ['done', 'Done']];
-  mount(outlet, html`<div class="row end mb"><button class="btn primary" data-action="add">${icon('plus', 18)} ${t('New assignment')}</button></div>
+  mount(outlet, html`<div class="row end mb">${has('assignments.manage') ? html`<button class="btn primary" data-action="add">${icon('plus', 18)} ${t('New assignment')}</button>` : ''}</div>
     <div class="kanban">${cols.map(([s, l]) => html`<section class="kcol"><h4>${t(l)} <span class="muted">${d.items.filter(a => a.status === s).length}</span></h4>
       ${d.items.filter(a => a.status === s).map(a => html`<article class="card kcard" data-action="edit" data-id="${a.id}">
         <div class="row between gap"><b>${a.title}</b>${badge(a.priority, t(a.priority))}</div>

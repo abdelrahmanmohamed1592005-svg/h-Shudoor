@@ -1,9 +1,10 @@
 'use strict';
 const db = require('../db');
-const { RANK } = require('../middleware/auth');
 const { forbidden, notFound } = require('./errors');
 
-const isHrUp = (user) => RANK[user.role] >= RANK.hr;
+const { can, isAdmin } = require('./perms');
+/** Sees everyone (not only their own team): the 'all.view' permission. */
+const isHrUp = (user) => can(user, 'all.view');
 
 /** SQL condition limiting rows to the people the current user may manage. */
 function teamFilter(user, alias = 'u') {
@@ -26,7 +27,7 @@ async function assertCanManage(user, userId, { allowSelf = false } = {}) {
     if (target.id === user.id && !allowSelf) throw forbidden('You cannot change your own records; ask a colleague');
     // Only developers may touch developer accounts; admins can't be edited by HR.
     if (target.role === 'developer' && user.role !== 'developer') throw forbidden();
-    if (target.role === 'admin' && RANK[user.role] < RANK.admin) throw forbidden();
+    if (target.role === 'admin' && !isAdmin(user)) throw forbidden();
     return target;
   }
   if (target.id === user.id) throw forbidden('You cannot review your own records');

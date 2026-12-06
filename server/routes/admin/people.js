@@ -8,7 +8,8 @@ const T = require('../../lib/time');
 const settings = require('../../lib/settings');
 const balances = require('../../lib/balances');
 const { hashPassword, passwordProblem } = require('../../lib/security');
-const { requireRole, RANK } = require('../../middleware/auth');
+const { requireRole, requirePerm, RANK } = require('../../middleware/auth');
+const P = require('../../lib/perms');
 const { validate } = require('../../middleware/validate');
 const { teamFilter, assertCanManage, isHrUp } = require('../../lib/scope');
 const { audit } = require('../../lib/audit');
@@ -41,11 +42,13 @@ const userFields = {
   status: z.enum(['active', 'inactive']).optional(),
 };
 
-/** Nobody may grant a role higher than their own (developers only by developers). */
-function assertRoleGrant(actor, role) {
-  if (RANK[role] > RANK[actor.role] || (role === 'developer' && actor.role !== 'developer') || (role === 'admin' && RANK[actor.role] < RANK.admin)) {
-    throw forbidden('You cannot assign this role');
-  }
+/**
+ * Roles are part of the system basics: only the system administrator gives or changes a role
+ * (HR may only add plain employees). Developer accounts only by developers.
+ */
+function assertRoleGrant(actor, role, change = false) {
+  if (RANK[role] > RANK[actor.role] || (role === 'developer' && actor.role !== 'developer')) throw forbidden('You cannot assign this role');
+  if (!P.isAdmin(actor) && (change || role !== 'employee')) throw forbidden('Only the system administrator assigns roles');
 }
 
 r.get('/employees', validate(z.object({
@@ -63,17 +66,18 @@ r.get('/employees', validate(z.object({
       (SELECT COUNT(*) FROM devices dv WHERE dv.user_id = u.id AND dv.status = 'pending') AS pending_devices
     FROM users u LEFT JOIN departments d ON d.id = u.department_id LEFT JOIN users m ON m.id = u.manager_id
     WHERE ${where.join(' AND ')} ORDER BY u.status, u.name LIMIT 1000`, ...p);
-  if (!isHrUp(req.user)) for (const it of items) delete it.base_salary;
+  if (!P.can(req.user, 'employees.salary_view')) for (const it of items) delete it.base_salary;
   res.json({ items });
 });
 
 r.get('/employees/:id', async (req, res) => {
   const u = await assertCanManage(req.user, id(req.params.id), { allowSelf: true });
   delete u.password_hash;
-  if (!isHrUp(req.user)) for (const k of ['base_salary', 'allowances', 'national_id', 'bank_name', 'bank_account']) delete u[k]; // need-to-know
+  if (!P.can(req.user, 'employees.salary_view')) for (const k of ['base_salary', 'allowances', 'national_id', 'bank_name', 'bank_account']) delete u[k]; // need-to-know
   const today = T.localDate(settings.get().timezone);
+  const custom = (() => { try { return Array.isArray(JSON.parse(u.permissions)); } catch { return false; } })();
   res.json({
-    user: u,
+    user: { ...u, permissions: [...P.permsOf(u)], custom_permissions: custom, is_admin: P.isAdmin(u) },
     devices: await db.all('SELECT id, label, user_agent, status, first_seen_at, last_seen_at FROM devices WHERE user_id = ? ORDER BY last_seen_at DESC', u.id),
     sessions: await db.all('SELECT id, ip, user_agent, created_at, last_seen_at FROM sessions WHERE user_id = ? AND revoked = 0 AND expires_at > ? ORDER BY last_seen_at DESC', u.id, T.nowIso()),
     balances: await balances.list(u.id, today),
@@ -81,12 +85,14 @@ r.get('/employees/:id', async (req, res) => {
   });
 });
 
-r.post('/employees', requireRole('hr'), validate(z.object({ ...userFields, password: z.string().max(200).optional() })), async (req, res) => {
+r.post('/employees', requirePerm('employees.add'), validate(z.object({ ...userFields, password: z.string().max(200).optional() })), async (req, res) => {
   const b = req.body;
   assertRoleGrant(req.user, b.role);
   let pw = b.password;
   const generated = !pw;
   if (generated) pw = crypto.randomBytes(8).toString('base64url') + '9x';
+  // Pay is one of the basics: only the system administrator sets it (HR adds the person, the admin sets the salary).
+  if (!P.isAdmin(req.user) && (b.base_salary > 0 || b.allowances > 0)) throw forbidden('Only the system administrator sets salaries');
   const prob = passwordProblem(pw);
   if (prob) throw bad('weak_password', prob);
   const newId = await db.insert(`INSERT INTO users(emp_code, name, email, phone, role, title, department_id, manager_id, default_location_id,
@@ -98,16 +104,17 @@ r.post('/employees', requireRole('hr'), validate(z.object({ ...userFields, passw
   res.status(201).json({ ok: true, id: newId, temporary_password: pw });
 });
 
-r.patch('/employees/:id', requireRole('hr'), validate(z.object({ ...userFields, pay_reason: z.string().trim().max(300).optional() }).partial()), async (req, res) => {
+r.patch('/employees/:id', requirePerm('employees.edit'), validate(z.object({ ...userFields, pay_reason: z.string().trim().max(300).optional() }).partial()), async (req, res) => {
   const u = await assertCanManage(req.user, id(req.params.id), { allowSelf: true });
   const { pay_reason: payReason, ...b } = req.body;
-  if (b.role && b.role !== u.role) assertRoleGrant(req.user, b.role);
+  if (b.role && b.role !== u.role) assertRoleGrant(req.user, b.role, true);
   if (b.manager_id === u.id) throw bad('invalid_manager', 'An employee cannot manage themselves');
   // Only real changes count (the edit form sends every field, changed or not).
   const payChanges = ['base_salary', 'allowances'].filter(f => b[f] !== undefined && Number(b[f]) !== Number(u[f]));
   if (u.id === req.user.id && ((b.role && b.role !== u.role) || (b.status && b.status !== u.status) || payChanges.length)) {
     throw forbidden('You cannot change your own role, status or pay');
   }
+  if (payChanges.length && !P.isAdmin(req.user)) throw forbidden('Only the system administrator changes salaries');
   // Money trail: a pay change must say why; it is kept in the salary history and the employee is told.
   if (payChanges.length && !(payReason?.length >= 3)) throw bad('reason_required', 'Write the reason for the salary change');
   for (const f of ['base_salary', 'allowances']) if (!payChanges.includes(f)) delete b[f];
@@ -115,6 +122,8 @@ r.patch('/employees/:id', requireRole('hr'), validate(z.object({ ...userFields, 
   if (!cols.length) return res.json({ ok: true });
   await db.tx(async () => {
     await db.run(`UPDATE users SET ${cols.map(c => `${c} = ?`).join(', ')} WHERE id = ?`, ...cols.map(c => b[c] ?? null), u.id);
+    // A new role starts from that role's ready-made permissions; the admin can then adjust them.
+    if (b.role && b.role !== u.role) await db.run('UPDATE users SET permissions = NULL WHERE id = ?', u.id);
     for (const f of payChanges) {
       await db.run('INSERT INTO salary_changes(user_id, field, old_value, new_value, reason, changed_by) VALUES (?,?,?,?,?,?)', u.id, f, u[f], b[f], payReason, req.user.id);
     }
@@ -126,7 +135,7 @@ r.patch('/employees/:id', requireRole('hr'), validate(z.object({ ...userFields, 
   res.json({ ok: true });
 });
 
-r.post('/employees/:id/reset-password', requireRole('hr'), async (req, res) => {
+r.post('/employees/:id/reset-password', requirePerm('employees.security'), async (req, res) => {
   const u = await assertCanManage(req.user, id(req.params.id), { allowSelf: true });
   const pw = crypto.randomBytes(8).toString('base64url') + '9x';
   await db.run('UPDATE users SET password_hash = ?, must_change_password = 1, failed_logins = 0, locked_until = NULL WHERE id = ?', hashPassword(pw), u.id);
@@ -135,21 +144,21 @@ r.post('/employees/:id/reset-password', requireRole('hr'), async (req, res) => {
   res.json({ ok: true, temporary_password: pw });
 });
 
-r.post('/employees/:id/unlock', requireRole('hr'), async (req, res) => {
+r.post('/employees/:id/unlock', requirePerm('employees.security'), async (req, res) => {
   const u = await assertCanManage(req.user, id(req.params.id), { allowSelf: true });
   await db.run('UPDATE users SET failed_logins = 0, locked_until = NULL WHERE id = ?', u.id);
   await audit(req, 'employee.unlock', 'user', u.id);
   res.json({ ok: true });
 });
 
-r.post('/employees/:id/revoke-sessions', requireRole('hr'), async (req, res) => {
+r.post('/employees/:id/revoke-sessions', requirePerm('employees.security'), async (req, res) => {
   const u = await assertCanManage(req.user, id(req.params.id), { allowSelf: true });
   const n = (await db.run('UPDATE sessions SET revoked = 1 WHERE user_id = ?', u.id)).changes;
   await audit(req, 'employee.revoke_sessions', 'user', u.id, { n });
   res.json({ ok: true, revoked: n });
 });
 
-r.post('/employees/:id/devices/:did', requireRole('hr'), validate(z.object({ status: z.enum(['approved', 'blocked', 'pending', 'deleted']) })), async (req, res) => {
+r.post('/employees/:id/devices/:did', requirePerm('employees.security'), validate(z.object({ status: z.enum(['approved', 'blocked', 'pending', 'deleted']) })), async (req, res) => {
   const u = await assertCanManage(req.user, id(req.params.id));
   const did = id(req.params.did);
   const ch = req.body.status === 'deleted'
@@ -161,7 +170,7 @@ r.post('/employees/:id/devices/:did', requireRole('hr'), validate(z.object({ sta
   res.json({ ok: true });
 });
 
-r.put('/employees/:id/balances', requireRole('hr'), validate(z.object({
+r.put('/employees/:id/balances', requireRole('admin'), validate(z.object({
   leave_type_id: z.number().int().positive(), period_key: z.string().regex(/^\d{4}(-\d{2})?$/),
   entitled: z.number().min(0).max(366), used: z.number().min(0).max(366), reason: z.string().trim().min(3, 'Write the reason').max(300),
 })), async (req, res) => {
@@ -176,7 +185,7 @@ r.put('/employees/:id/balances', requireRole('hr'), validate(z.object({
 });
 
 /** Money trail of one employee (HR+): salary history, and every action anyone took on them (who, what, why, when). */
-r.get('/employees/:id/activity', requireRole('hr'), async (req, res) => {
+r.get('/employees/:id/activity', requirePerm('employees.salary_view', 'audit.view'), async (req, res) => {
   const u = await assertCanManage(req.user, id(req.params.id), { allowSelf: true });
   res.json({
     salary: await db.all(`SELECT s.*, c.name AS changed_by_name FROM salary_changes s LEFT JOIN users c ON c.id = s.changed_by
@@ -186,18 +195,39 @@ r.get('/employees/:id/activity', requireRole('hr'), async (req, res) => {
   });
 });
 
+// ----- Permissions (system administrator only) -----
+/** The full list of permissions and each role's ready-made defaults, for the permissions screen. */
+r.get('/permissions', (_req, res) => res.json({
+  items: P.PERMISSIONS.map(([key, group, en, ar]) => ({ key, group, en, ar })), role_defaults: P.ROLE_DEFAULTS,
+}));
+/** Set exactly what this employee may do. `null` = go back to the role's defaults. */
+r.put('/employees/:id/permissions', requireRole('admin'), validate(z.object({
+  permissions: z.array(z.enum(P.KEYS)).max(P.KEYS.length).nullable(),
+  reason: z.string().trim().min(3, 'Write the reason').max(300),
+})), async (req, res) => {
+  const u = await assertCanManage(req.user, id(req.params.id));
+  if (P.isAdmin(u)) throw bad('always_all', 'The system administrator always has every permission');
+  const before = [...P.permsOf(u)];
+  const list = req.body.permissions ? [...new Set(req.body.permissions)] : null;
+  await db.run('UPDATE users SET permissions = ? WHERE id = ?', list ? JSON.stringify(list) : null, u.id);
+  const after = [...P.permsOf({ ...u, permissions: list ? JSON.stringify(list) : null })];
+  await audit(req, 'employee.permissions', 'user', u.id, { before, after, custom: !!list, reason: req.body.reason });
+  await notify(u.id, 'Your permissions were updated', req.body.reason);
+  res.json({ ok: true, permissions: after });
+});
+
 // ----- Departments -----
 r.get('/departments', async (_req, res) => {
   res.json({ items: await db.all(`SELECT d.*, m.name AS manager, (SELECT COUNT(*) FROM users u WHERE u.department_id = d.id AND u.status='active') AS headcount
     FROM departments d LEFT JOIN users m ON m.id = d.manager_id ORDER BY d.name`) });
 });
 const deptSchema = z.object({ name: z.string().trim().min(2).max(120), name_ar: z.string().trim().max(120).optional().nullable(), manager_id: z.number().int().positive().optional().nullable() });
-r.post('/departments', requireRole('hr'), validate(deptSchema), async (req, res) => {
+r.post('/departments', requireRole('admin'), validate(deptSchema), async (req, res) => {
   const nid = await db.insert('INSERT INTO departments(name, name_ar, manager_id) VALUES (?,?,?)', req.body.name, req.body.name_ar ?? null, req.body.manager_id ?? null);
   await audit(req, 'department.create', 'department', nid);
   res.status(201).json({ ok: true, id: nid });
 });
-r.patch('/departments/:id', requireRole('hr'), validate(deptSchema.partial()), async (req, res) => {
+r.patch('/departments/:id', requireRole('admin'), validate(deptSchema.partial()), async (req, res) => {
   const cols = Object.keys(req.body);
   if (cols.length) await db.run(`UPDATE departments SET ${cols.map(c => `${c} = ?`).join(', ')} WHERE id = ?`, ...cols.map(c => req.body[c] ?? null), id(req.params.id));
   await audit(req, 'department.update', 'department', req.params.id);

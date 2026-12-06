@@ -9,7 +9,8 @@ const payroll = require('../../lib/payroll');
 const R = require('../../lib/requests');
 const penalties = require('../../lib/penalties');
 const { publicAttendance, publicVisit } = require('../../lib/attendance');
-const { requireRole } = require('../../middleware/auth');
+const { requireRole, requirePerm } = require('../../middleware/auth');
+const { can, holders } = require('../../lib/perms');
 const { validate } = require('../../middleware/validate');
 const { teamFilter, assertCanManage, isHrUp } = require('../../lib/scope');
 const { audit } = require('../../lib/audit');
@@ -59,7 +60,7 @@ r.get('/overview', async (req, res) => {
     alerts: {
       contracts_ending: await db.all(`SELECT u.id, u.name, u.contract_type, u.contract_end_date FROM users u WHERE u.status='active' AND u.contract_end_date IS NOT NULL
         AND u.contract_end_date <= ? AND ${f.sql} ORDER BY u.contract_end_date`, T.addDays(today, 45), ...f.params),
-      pending_pay_items: isHrUp(req.user) ? (await db.get("SELECT COUNT(*) n FROM payroll_adjustments WHERE status='pending'")).n : 0,
+      pending_pay_items: can(req.user, 'pay_items.approve') ? (await db.get("SELECT COUNT(*) n FROM payroll_adjustments WHERE status='pending'")).n : 0,
       unscheduled: await db.all(`SELECT u.id, u.name FROM users u WHERE u.status='active' AND u.role != 'developer' AND ${f.sql}
         AND NOT EXISTS (SELECT 1 FROM schedules s WHERE s.user_id = u.id AND s.date BETWEEN ? AND ?)`, ...f.params, today, T.addDays(today, 7)),
     },
@@ -108,7 +109,7 @@ r.get('/attendance/:id', async (req, res) => {
   });
 });
 
-r.patch('/attendance/:id', requireRole('hr'), validate(z.object({
+r.patch('/attendance/:id', requirePerm('attendance.edit'), validate(z.object({
   status: z.enum(['present', 'late', 'absent', 'leave', 'remote', 'holiday']).optional(),
   check_in_time: time.nullable().optional(), check_out_time: time.nullable().optional(),
   notes: z.string().trim().min(3, 'Write the reason for this change').max(500), clear_flags: z.boolean().optional(),
@@ -154,13 +155,14 @@ r.get('/requests', validate(z.object({
     WHERE ${where.join(' AND ')} ORDER BY r.status = 'pending' DESC, r.id DESC LIMIT 1000`, ...p);
   res.json({ items: items.map(i => ({ ...i, payload: JSON.parse(i.payload) })) });
 });
-r.post('/requests/:id/review', validate(z.object({ decision: z.enum(['approved', 'rejected']), note: z.string().trim().max(500).optional() })), async (req, res) => {
+r.post('/requests/:id/review', requirePerm('requests.review', 'requests.review_advance'), validate(z.object({ decision: z.enum(['approved', 'rejected']), note: z.string().trim().max(500).optional() })), async (req, res) => {
   if (req.body.decision === 'rejected' && !(req.body.note?.length >= 3)) throw bad('reason_required', 'Write the reason for rejecting');
   const rq = await db.get('SELECT user_id, type FROM requests WHERE id = ?', id(req.params.id));
   if (!rq) throw notFound();
   if (rq.user_id === req.user.id) throw forbidden('You cannot review your own request');
   await assertCanManage(req.user, rq.user_id);
-  if (rq.type === 'advance' && !['hr', 'admin', 'developer'].includes(req.user.role)) throw forbidden('Salary advances are approved by HR');
+  if (rq.type === 'advance' && !can(req.user, 'requests.review_advance')) throw forbidden('You do not have permission to review salary advances');
+  if (rq.type !== 'advance' && !can(req.user, 'requests.review')) throw forbidden('You do not have permission to review requests');
   const out = await R.review(id(req.params.id), req.user, req.body.decision, req.body.note);
   await audit(req, 'request.' + req.body.decision, 'request', out.id, { type: out.type, user_id: out.user_id, amount: out.amount, days: out.days, note: req.body.note });
   res.json({ ok: true, request: out });
@@ -176,7 +178,7 @@ r.get('/penalties', validate(z.object({ month: month, user_id: z.coerce.number()
     FROM penalties p JOIN users u ON u.id = p.user_id LEFT JOIN users c ON c.id = p.created_by LEFT JOIN users w ON w.id = p.waived_by
     WHERE p.date BETWEEN ? AND ? AND ${f.sql}${extra} ORDER BY p.date DESC, p.id DESC`, ...p) });
 });
-r.post('/penalties', validate(z.object({
+r.post('/penalties', requirePerm('penalties.add'), validate(z.object({
   user_id: z.number().int().positive(), date, days: z.number().positive().max(30), reason: z.string().trim().min(3).max(300),
 })), async (req, res) => {
   await assertCanManage(req.user, req.body.user_id); // managers: own team only; never themselves
@@ -186,7 +188,7 @@ r.post('/penalties', validate(z.object({
   await audit(req, 'penalty.create', 'penalty', pid, req.body);
   res.status(201).json({ ok: true, id: pid });
 });
-r.post('/penalties/:id/waive', validate(z.object({ reason: z.string().trim().min(3).max(300) })), async (req, res) => {
+r.post('/penalties/:id/waive', requirePerm('penalties.waive'), validate(z.object({ reason: z.string().trim().min(3).max(300) })), async (req, res) => {
   const p = await db.get('SELECT * FROM penalties WHERE id = ?', id(req.params.id));
   if (!p) throw notFound();
   await assertCanManage(req.user, p.user_id);
@@ -199,16 +201,16 @@ r.post('/penalties/:id/waive', validate(z.object({ reason: z.string().trim().min
 });
 
 // ---------- Payroll (HR+) ----------
-r.get('/payroll', requireRole('hr'), async (_req, res) => {
+r.get('/payroll', requirePerm('payroll.prepare'), async (_req, res) => {
   res.json({ items: await db.all(`SELECT r.*, (SELECT COUNT(*) FROM payslips p WHERE p.run_id = r.id) AS slips,
     (SELECT COALESCE(SUM(net),0) FROM payslips p WHERE p.run_id = r.id) AS total_net FROM payroll_runs r ORDER BY month DESC`) });
 });
-r.post('/payroll/generate', requireRole('hr'), validate(z.object({ month })), async (req, res) => {
+r.post('/payroll/generate', requirePerm('payroll.prepare'), validate(z.object({ month })), async (req, res) => {
   const run = await payroll.generate(req.body.month, req.user.id);
   await audit(req, 'payroll.generate', 'payroll_run', run.id, { month: req.body.month });
   res.json({ ok: true, id: run.id });
 });
-r.get('/payroll/:id', requireRole('hr'), async (req, res) => {
+r.get('/payroll/:id', requirePerm('payroll.prepare', 'payroll.pay', 'payroll.finalize'), async (req, res) => {
   const run = await db.get('SELECT * FROM payroll_runs WHERE id = ?', id(req.params.id));
   if (!run) throw notFound();
   const slips = await db.all(`SELECT p.*, u.name, u.emp_code, d.name AS department, pb.name AS paid_by_name FROM payslips p JOIN users u ON u.id = p.user_id
@@ -216,12 +218,12 @@ r.get('/payroll/:id', requireRole('hr'), async (req, res) => {
     LEFT JOIN departments d ON d.id = u.department_id WHERE p.run_id = ? ORDER BY u.name`, run.id);
   res.json({ run, slips: slips.map(s => ({ ...s, details: JSON.parse(s.details) })), currency: settings.get().company.currency });
 });
-r.post('/payroll/:id/finalize', requireRole('admin'), async (req, res) => {
+r.post('/payroll/:id/finalize', requirePerm('payroll.finalize'), async (req, res) => {
   const run = await payroll.finalize(id(req.params.id), req.user.id);
   await audit(req, 'payroll.finalize', 'payroll_run', run.id, { month: run.month });
   res.json({ ok: true });
 });
-r.get('/payroll/:id/export.csv', requireRole('hr'), async (req, res) => {
+r.get('/payroll/:id/export.csv', requirePerm('payroll.prepare'), async (req, res) => {
   const run = await db.get('SELECT * FROM payroll_runs WHERE id = ?', id(req.params.id));
   if (!run) throw notFound();
   const slips = await db.all('SELECT p.*, u.name, u.emp_code FROM payslips p JOIN users u ON u.id = p.user_id WHERE p.run_id = ? ORDER BY u.name', run.id);
@@ -232,7 +234,7 @@ r.get('/payroll/:id/export.csv', requireRole('hr'), async (req, res) => {
   await audit(req, 'payroll.export', 'payroll_run', run.id);
 });
 
-r.get('/payroll/:id/bank.csv', requireRole('hr'), async (req, res) => {
+r.get('/payroll/:id/bank.csv', requirePerm('payroll.pay'), async (req, res) => {
   const run = await db.get('SELECT * FROM payroll_runs WHERE id = ?', id(req.params.id));
   if (!run) throw notFound();
   if (run.status !== 'finalized') throw bad('not_finalized', 'Finalize the payroll before exporting the bank file');
@@ -243,7 +245,7 @@ r.get('/payroll/:id/bank.csv', requireRole('hr'), async (req, res) => {
 });
 
 // Record that salaries were actually handed over (cashier) or transferred (bank).
-r.post('/payroll/:id/pay', requireRole('hr'), validate(z.object({
+r.post('/payroll/:id/pay', requirePerm('payroll.pay'), validate(z.object({
   slip_ids: z.array(z.number().int().positive()).min(1).max(5000),
   method: z.enum(['bank', 'cash', 'wallet', 'cheque']), reference: z.string().trim().max(120).optional(),
 })), async (req, res) => {
@@ -262,33 +264,33 @@ r.post('/payroll/:id/pay', requireRole('hr'), validate(z.object({
 });
 
 // ---------- End-of-service settlement (HR+) ----------
-r.get('/employees/:id/settlement', requireRole('hr'), validate(z.object({ last_day: date, other_amount: z.coerce.number().min(0).max(10_000_000).optional() }), 'query'), async (req, res) => {
+r.get('/employees/:id/settlement', requirePerm('settlement'), validate(z.object({ last_day: date, other_amount: z.coerce.number().min(0).max(10_000_000).optional() }), 'query'), async (req, res) => {
   const u = await assertCanManage(req.user, id(req.params.id), { allowSelf: true });
   res.json(await require('../../lib/settlement').preview(u, req.q.last_day, req.q.other_amount || 0));
 });
-r.post('/employees/:id/settlement', requireRole('hr'), validate(z.object({ last_day: date, reason: z.string().trim().min(3).max(300), other_amount: z.number().min(0).max(10_000_000).optional() })), async (req, res) => {
+r.post('/employees/:id/settlement', requirePerm('settlement'), validate(z.object({ last_day: date, reason: z.string().trim().min(3).max(300), other_amount: z.number().min(0).max(10_000_000).optional() })), async (req, res) => {
   const u = await assertCanManage(req.user, id(req.params.id));
   if (u.id === req.user.id) throw forbidden('You cannot settle your own account');
   const out = await require('../../lib/settlement').settle(u, req.body, req.user);
   await audit(req, 'employee.settlement', 'user', u.id, out);
   res.json({ ok: true, settlement: out });
 });
-r.get('/settlements', requireRole('hr'), async (_req, res) => {
+r.get('/settlements', requirePerm('settlement'), async (_req, res) => {
   res.json({ items: await db.all('SELECT s.*, u.name, u.emp_code, c.name AS created_by_name FROM settlements s JOIN users u ON u.id = s.user_id LEFT JOIN users c ON c.id = s.created_by ORDER BY s.id DESC') });
 });
 
 // ---------- Loans / salary advances (HR+) ----------
-r.get('/loans', requireRole('hr'), async (_req, res) => {
+r.get('/loans', requirePerm('loans.manage', 'loans.cancel', 'payroll.prepare'), async (_req, res) => {
   res.json({ items: await db.all(`SELECT l.*, u.name, u.emp_code, u.avatar_color, c.name AS created_by_name,
       ROUND((l.principal - l.paid_amount)::numeric, 2) AS remaining FROM loans l JOIN users u ON u.id = l.user_id LEFT JOIN users c ON c.id = l.created_by
     ORDER BY l.status = 'active' DESC, l.id DESC`) });
 });
-r.get('/loans/:id', requireRole('hr'), async (req, res) => {
+r.get('/loans/:id', requirePerm('loans.manage', 'loans.cancel', 'payroll.prepare'), async (req, res) => {
   const l = await db.get('SELECT l.*, u.name FROM loans l JOIN users u ON u.id = l.user_id WHERE l.id = ?', id(req.params.id));
   if (!l) throw notFound();
   res.json({ loan: l, payments: await db.all('SELECT * FROM loan_payments WHERE loan_id = ? ORDER BY month', l.id) });
 });
-r.post('/loans', requireRole('hr'), validate(z.object({
+r.post('/loans', requirePerm('loans.manage'), validate(z.object({
   user_id: z.number().int().positive(), principal: z.number().positive().max(10_000_000), installments: z.number().int().min(1).max(60),
   start_month: month, note: z.string().trim().min(3).max(300),
 })), async (req, res) => {
@@ -300,7 +302,7 @@ r.post('/loans', requireRole('hr'), validate(z.object({
   await audit(req, 'loan.create', 'loan', lid, b);
   res.status(201).json({ ok: true, id: lid });
 });
-r.post('/loans/:id/cancel', requireRole('admin'), validate(z.object({ reason: z.string().trim().min(3).max(300) })), async (req, res) => {
+r.post('/loans/:id/cancel', requirePerm('loans.cancel'), validate(z.object({ reason: z.string().trim().min(3).max(300) })), async (req, res) => {
   const l = await db.get('SELECT * FROM loans WHERE id = ?', id(req.params.id));
   if (!l) throw notFound();
   if (l.status !== 'active') throw bad('not_active', 'Only active loans can be cancelled');
@@ -312,7 +314,7 @@ r.post('/loans/:id/cancel', requireRole('admin'), validate(z.object({ reason: z.
 
 // ---------- One-off bonuses / deductions ----------
 // Managers may PROPOSE items for their team (pending); only HR+ approve. HR-created items are approved at once.
-r.get('/payroll-adjustments', validate(z.object({ month: month.optional(), status: z.enum(['pending', 'approved', 'rejected']).optional() }), 'query'), async (req, res) => {
+r.get('/payroll-adjustments', requirePerm('pay_items.propose', 'pay_items.approve'), validate(z.object({ month: month.optional(), status: z.enum(['pending', 'approved', 'rejected']).optional() }), 'query'), async (req, res) => {
   const f = teamFilter(req.user, 'u');
   const where = [f.sql]; const p = [...f.params];
   if (req.q.month) { where.push('a.month = ?'); p.push(req.q.month); }
@@ -321,7 +323,7 @@ r.get('/payroll-adjustments', validate(z.object({ month: month.optional(), statu
     JOIN users u ON u.id = a.user_id LEFT JOIN users c ON c.id = a.created_by LEFT JOIN users ap ON ap.id = a.approved_by
     WHERE ${where.join(' AND ')} ORDER BY a.status = 'pending' DESC, a.id DESC LIMIT 1000`, ...p) });
 });
-r.post('/payroll-adjustments', validate(z.object({
+r.post('/payroll-adjustments', requirePerm('pay_items.propose', 'pay_items.approve'), validate(z.object({
   user_id: z.number().int().positive(), month, kind: z.enum(['bonus', 'deduction']), amount: z.number().positive().max(10_000_000),
   reason: z.string().trim().min(3).max(300),
 })), async (req, res) => {
@@ -329,14 +331,14 @@ r.post('/payroll-adjustments', validate(z.object({
   const target = await assertCanManage(req.user, b.user_id);
   if (target.id === req.user.id) throw forbidden('You cannot add pay items for yourself');
   await locks.assertOpen(b.month, 'This payroll month');
-  const hr = isHrUp(req.user);
+  const hr = can(req.user, 'pay_items.approve'); // approvers' own entries count as approved
   const aid = await db.insert('INSERT INTO payroll_adjustments(user_id, month, kind, amount, reason, status, approved_by, created_by) VALUES (?,?,?,?,?,?,?,?)', b.user_id, b.month, b.kind, b.amount, b.reason, hr ? 'approved' : 'pending', hr ? req.user.id : null, req.user.id);
-  if (!hr) for (const h of await db.all("SELECT id FROM users WHERE role IN ('hr','admin') AND status='active'")) await notify(h.id, `New ${b.kind} proposal`, `${target.name}: ${b.amount} — ${b.reason}`, '/admin/#/pay-items');
+  if (!hr) for (const hid of await holders('pay_items.approve')) if (hid !== req.user.id) await notify(hid, `New ${b.kind} proposal`, `${target.name}: ${b.amount} — ${b.reason}`, '/admin/#/pay-items');
   else await notify(b.user_id, b.kind === 'bonus' ? 'You received a bonus' : 'A deduction was recorded', `${b.amount} — ${b.reason} (${b.month})`, '/app/#/payroll');
   await audit(req, 'payroll_adjustment.create', 'payroll_adjustment', aid, { ...b, status: hr ? 'approved' : 'pending' });
   res.status(201).json({ ok: true, id: aid, status: hr ? 'approved' : 'pending' });
 });
-r.post('/payroll-adjustments/:id/review', requireRole('hr'), validate(z.object({ decision: z.enum(['approved', 'rejected']), note: z.string().trim().max(300).optional() })), async (req, res) => {
+r.post('/payroll-adjustments/:id/review', requirePerm('pay_items.approve'), validate(z.object({ decision: z.enum(['approved', 'rejected']), note: z.string().trim().max(300).optional() })), async (req, res) => {
   if (req.body.decision === 'rejected' && !(req.body.note?.length >= 3)) throw bad('reason_required', 'Write the reason for rejecting');
   const a = await db.get('SELECT * FROM payroll_adjustments WHERE id = ?', id(req.params.id));
   if (!a) throw notFound();
@@ -351,7 +353,7 @@ r.post('/payroll-adjustments/:id/review', requireRole('hr'), validate(z.object({
   if (req.body.decision === 'rejected' && a.created_by) await notify(a.created_by, `Your ${a.kind} proposal was rejected`, req.body.note, '/admin/#/pay-items');
   res.json({ ok: true });
 });
-r.post('/payroll-adjustments/:id/delete', requireRole('hr'), validate(z.object({ reason: z.string().trim().min(3, 'Write the reason').max(300) })), async (req, res) => {
+r.post('/payroll-adjustments/:id/delete', requirePerm('pay_items.approve'), validate(z.object({ reason: z.string().trim().min(3, 'Write the reason').max(300) })), async (req, res) => {
   const a = await db.get('SELECT * FROM payroll_adjustments WHERE id = ?', id(req.params.id));
   if (!a) throw notFound();
   await assertCanManage(req.user, a.user_id);
@@ -374,7 +376,7 @@ const asg = z.object({
   assigned_to: z.number().int().positive(), due_date: date.nullable().optional(),
   priority: z.enum(['low', 'normal', 'high', 'urgent']).optional(), status: z.enum(['todo', 'in_progress', 'done']).optional(),
 });
-r.post('/assignments', validate(asg), async (req, res) => {
+r.post('/assignments', requirePerm('assignments.manage'), validate(asg), async (req, res) => {
   if (req.body.assigned_to !== req.user.id) await assertCanManage(req.user, req.body.assigned_to);
   const b = req.body;
   const nid = await db.insert('INSERT INTO assignments(title, description, assigned_to, assigned_by, due_date, priority) VALUES (?,?,?,?,?,?)', b.title, b.description ?? null, b.assigned_to, req.user.id, b.due_date ?? null, b.priority || 'normal');
@@ -382,7 +384,7 @@ r.post('/assignments', validate(asg), async (req, res) => {
   await audit(req, 'assignment.create', 'assignment', nid);
   res.status(201).json({ ok: true, id: nid });
 });
-r.patch('/assignments/:id', validate(asg.partial()), async (req, res) => {
+r.patch('/assignments/:id', requirePerm('assignments.manage'), validate(asg.partial()), async (req, res) => {
   const a = await db.get('SELECT * FROM assignments WHERE id = ?', id(req.params.id));
   if (!a) throw notFound();
   if (a.assigned_to !== req.user.id) await assertCanManage(req.user, a.assigned_to);
@@ -392,7 +394,7 @@ r.patch('/assignments/:id', validate(asg.partial()), async (req, res) => {
   await audit(req, 'assignment.update', 'assignment', a.id, { fields: cols });
   res.json({ ok: true });
 });
-r.delete('/assignments/:id', async (req, res) => {
+r.delete('/assignments/:id', requirePerm('assignments.manage'), async (req, res) => {
   const a = await db.get('SELECT * FROM assignments WHERE id = ?', id(req.params.id));
   if (!a) throw notFound();
   if (a.assigned_to !== req.user.id) await assertCanManage(req.user, a.assigned_to);
@@ -402,7 +404,7 @@ r.delete('/assignments/:id', async (req, res) => {
 });
 
 // ---------- Broadcast ----------
-r.post('/broadcast', requireRole('hr'), validate(z.object({
+r.post('/broadcast', requirePerm('broadcast.send'), validate(z.object({
   title: z.string().trim().min(2).max(200), body: z.string().max(1000).optional(), department_id: z.number().int().positive().optional(),
 })), async (req, res) => {
   const users = req.body.department_id
@@ -448,7 +450,7 @@ r.put('/settings/:key', requireRole('admin'), async (req, res) => {
 });
 
 // ---------- Audit (admin) ----------
-r.get('/audit', requireRole('admin'), validate(z.object({ q: z.string().max(80).optional(), before: z.coerce.number().int().positive().optional() }), 'query'), async (req, res) => {
+r.get('/audit', requirePerm('audit.view'), validate(z.object({ q: z.string().max(80).optional(), before: z.coerce.number().int().positive().optional() }), 'query'), async (req, res) => {
   const p = []; const where = ['1=1'];
   if (req.q.q) { where.push('(l.action ILIKE ? OR l.entity ILIKE ? OR u.name ILIKE ?)'); const q = `%${req.q.q.replace(/[%_]/g, '')}%`; p.push(q, q, q); }
   if (req.q.before) { where.push('l.id < ?'); p.push(req.q.before); }

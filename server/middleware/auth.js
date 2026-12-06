@@ -26,7 +26,7 @@ async function loadUser(req, _res, next) {
   if (token && token.length < 100) {
     const row = await db.get(`
   SELECT s.id AS sid, s.expires_at, s.last_seen_at, u.id, u.emp_code, u.name, u.email, u.role, u.status, u.title,
-         u.department_id, u.manager_id, u.avatar_color, u.must_change_password
+         u.department_id, u.manager_id, u.avatar_color, u.must_change_password, u.permissions
   FROM sessions s JOIN users u ON u.id = s.user_id
   WHERE s.token_hash = ? AND s.revoked = 0`, sha256(token));
     if (row && row.status === 'active' && new Date(row.expires_at) > new Date()) {
@@ -52,4 +52,15 @@ const RANK = { employee: 1, manager: 2, hr: 3, admin: 4, developer: 5 };
 const requireRole = (min) => (req, _res, next) =>
   (req.user && RANK[req.user.role] >= RANK[min]) ? next() : next(forbidden());
 
-module.exports = { loadUser, requireAuth, requireRole, createSession, clearSession, RANK };
+/** Allow users holding at least one of the given permissions (the system administrator holds them all). */
+const requirePerm = (...perms) => (req, _res, next) => {
+  const { permsOf } = require('../lib/perms');
+  const mine = permsOf(req.user);
+  return perms.some(p => mine.has(p)) ? next() : next(forbidden());
+};
+/** The admin panel is open to anyone with at least one permission. */
+const requirePanel = (req, _res, next) => {
+  const { permsOf, isAdmin } = require('../lib/perms');
+  return (isAdmin(req.user) || permsOf(req.user).size) ? next() : next(forbidden());
+};
+module.exports = { loadUser, requireAuth, requireRole, requirePerm, requirePanel, createSession, clearSession, RANK };

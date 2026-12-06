@@ -4,7 +4,7 @@ const express = require('express');
 const { z } = require('zod');
 const db = require('../../db');
 const T = require('../../lib/time');
-const { requireRole } = require('../../middleware/auth');
+const { requireRole, requirePerm } = require('../../middleware/auth');
 const { validate } = require('../../middleware/validate');
 const { teamFilter, isHrUp } = require('../../lib/scope');
 const { audit } = require('../../lib/audit');
@@ -15,6 +15,7 @@ const id = (v) => { const n = Number(v); if (!Number.isInteger(n) || n <= 0) thr
 const date = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
 const time = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/);
 
+// The system basics (branches, shifts, holidays, leave types, departments, settings) are set by the system administrator only.
 function crud(path, table, schema, minRole, cols) {
   r.post(`/${path}`, requireRole(minRole), validate(schema), async (req, res) => {
     const c = cols.filter(k => req.body[k] !== undefined);
@@ -54,7 +55,7 @@ crud('shifts', 'shifts', z.object({
   grace_minutes: z.number().int().min(0).max(240).optional(), open_before_minutes: z.number().int().min(0).max(240).optional(),
   break_minutes: z.number().int().min(0).max(480).optional(), location_id: z.number().int().positive().nullable().optional(),
   color: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional(), active: z.union([z.literal(0), z.literal(1)]).optional(),
-}), 'hr', ['name', 'start_time', 'end_time', 'grace_minutes', 'open_before_minutes', 'break_minutes', 'location_id', 'color', 'active']);
+}), 'admin', ['name', 'start_time', 'end_time', 'grace_minutes', 'open_before_minutes', 'break_minutes', 'location_id', 'color', 'active']);
 
 // ----- Schedules (roster) -----
 r.get('/schedules', validate(z.object({ from: date, to: date, department_id: z.coerce.number().int().positive().optional() }), 'query'), async (req, res) => {
@@ -71,7 +72,7 @@ r.get('/schedules', validate(z.object({ from: date, to: date, department_id: z.c
   res.json({ items });
 });
 
-r.post('/schedules/bulk', requireRole('manager'), validate(z.object({
+r.post('/schedules/bulk', requirePerm('schedules.manage'), validate(z.object({
   user_ids: z.array(z.number().int().positive()).min(1).max(1000),
   shift_id: z.number().int().positive(),
   from: date, to: date,
@@ -101,7 +102,7 @@ r.post('/schedules/bulk', requireRole('manager'), validate(z.object({
   res.json({ ok: true, created, replaced });
 });
 
-r.post('/schedules/delete', requireRole('manager'), validate(z.object({ ids: z.array(z.number().int().positive()).min(1).max(2000) })), async (req, res) => {
+r.post('/schedules/delete', requirePerm('schedules.manage'), validate(z.object({ ids: z.array(z.number().int().positive()).min(1).max(2000) })), async (req, res) => {
   const f = teamFilter(req.user, 'u');
   let n = 0;
   await db.tx(async () => {
@@ -116,7 +117,7 @@ r.post('/schedules/delete', requireRole('manager'), validate(z.object({ ids: z.a
 
 // ----- Holidays -----
 r.get('/holidays', async (_req, res) => res.json({ items: await db.all('SELECT * FROM holidays ORDER BY date DESC') }));
-crud('holidays', 'holidays', z.object({ date, name: z.string().trim().min(2).max(120) }), 'hr', ['date', 'name']);
+crud('holidays', 'holidays', z.object({ date, name: z.string().trim().min(2).max(120) }), 'admin', ['date', 'name']);
 
 // ----- Leave types -----
 r.get('/leave-types', async (_req, res) => res.json({ items: await db.all('SELECT * FROM leave_types ORDER BY id') }));

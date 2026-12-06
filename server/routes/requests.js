@@ -52,7 +52,9 @@ r.post('/', validate(z.object({
   const id = await db.insert(`INSERT INTO requests(user_id, type, leave_type_id, start_date, end_date, start_time, end_time, days, hours, amount, reason, attachment_id, payload)
     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`, req.user.id, row.type, row.leave_type_id, row.start_date, row.end_date, row.start_time, row.end_time, row.days, row.hours, row.amount, row.reason, attachmentId, JSON.stringify(row.payload));
   const me = await db.get('SELECT manager_id, name FROM users WHERE id = ?', req.user.id);
-  const reviewers = new Set([me.manager_id, ...(await db.all("SELECT id FROM users WHERE role IN ('hr','admin') AND status='active'")).map(x => x.id)]);
+  // Tell the direct manager and everyone allowed to review this kind of request for the whole company.
+  const H = require('../lib/perms').holders;
+  const reviewers = new Set([me.manager_id, ...await H('all.view', row.type === 'advance' ? 'requests.review_advance' : 'requests.review')]);
   for (const rid of reviewers) if (rid && rid !== req.user.id) await notify(rid, `New ${row.type} request`, `${me.name}: ${row.reason.slice(0, 120)}`, '/admin/#/requests');
   await audit(req, 'request.create', 'request', id, { type: row.type });
   res.status(201).json({ ok: true, id });

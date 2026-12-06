@@ -1,7 +1,7 @@
 import { html, api, t, mount, onAction, toast, confirmBox, fmtDate, fmtDateTime, fmtNum, fmtMoney, todayIn, relTime, $, $$, download, loc, modal } from '/shared/core.js';
 import { icon } from '/shared/icons.js';
 import { table, person, badge, formModal, makeMap } from './ui.js';
-import { S, can } from './state.js';
+import { S, can, has, isAdmin } from './state.js';
 
 const go = (h) => S.router.navigate(h);
 const reload = () => S.router.go();
@@ -41,7 +41,7 @@ export async function payrollRun({ outlet, params }) {
         <button class="btn ghost" data-action="csv">${icon('download', 18)} CSV</button>
         ${d.run.status === 'finalized' ? html`<button class="btn ok" data-action="pay">${icon('money', 18)} ${t('Record payment')}</button>` : ''}
         ${d.run.status === 'finalized' ? html`<button class="btn ghost" data-action="bank">${icon('download', 18)} ${t('Bank file')}</button>` : ''}
-        ${d.run.status === 'draft' && can('admin') ? html`<button class="btn primary" data-action="final">${icon('lock', 18)} ${t('Finalize')}</button>` : ''}</div></div>
+        ${d.run.status === 'draft' && has('payroll.finalize') ? html`<button class="btn primary" data-action="final">${icon('lock', 18)} ${t('Finalize')}</button>` : ''}</div></div>
     <div class="kpis mb">
       <div class="kpi card"><div><b>${money(sum('net'))}</b><span>${t('Total net')}</span></div></div>
       <div class="kpi card"><div><b>${money(sum('gross'))}</b><span>${t('Gross')}</span></div></div>
@@ -164,7 +164,7 @@ function locationForm(l) {
 // ============================================================ Departments
 export async function departments({ outlet }) {
   const [d, e] = await Promise.all([api('/admin/departments'), api('/admin/employees')]);
-  mount(outlet, html`<div class="row end mb">${can('hr') ? html`<button class="btn primary" data-action="add">${icon('plus', 18)} ${t('Add department')}</button>` : ''}</div>
+  mount(outlet, html`<div class="row end mb">${can('admin') ? html`<button class="btn primary" data-action="add">${icon('plus', 18)} ${t('Add department')}</button>` : ''}</div>
     <div class="card p0">${table([
       { label: t('Department'), render: (x) => html`<b>${x.name}</b><div class="small muted">${x.name_ar || ''}</div>` },
       { label: t('Manager'), render: (x) => x.manager || '—' }, { label: t('Headcount'), render: (x) => x.headcount },
@@ -176,7 +176,7 @@ export async function departments({ outlet }) {
   { extra: x && can('admin') ? html`<button type="button" class="btn danger sm full" id="deld">${icon('trash', 16)} ${t('Delete')}</button>` : '' });
   onAction(outlet, {
     add: () => form(null),
-    edit: (el) => { if (!can('hr')) return; const x = d.items.find(i => i.id === +el.dataset.id); const m = form(x); const b = $('#deld', m.el); if (b) b.onclick = async () => { if (await confirmBox(t('Delete?'), { danger: true })) { await api(`/admin/departments/${x.id}`, { method: 'DELETE' }); m.close(); reload(); } }; },
+    edit: (el) => { if (!can('admin')) return; const x = d.items.find(i => i.id === +el.dataset.id); const m = form(x); const b = $('#deld', m.el); if (b) b.onclick = async () => { if (await confirmBox(t('Delete?'), { danger: true })) { await api(`/admin/departments/${x.id}`, { method: 'DELETE' }); m.close(); reload(); } }; },
   });
 }
 
@@ -329,7 +329,7 @@ export async function loans({ outlet }) {
   const money = (v) => fmtMoney(v, cur());
   const outstanding = d.items.filter(l => l.status === 'active').reduce((s, l) => s + l.remaining, 0);
   mount(outlet, html`<div class="row between wrap gap mb"><span class="badge warn">${t('Outstanding')}: ${money(outstanding)}</span>
-      <button class="btn primary" data-action="add">${icon('plus', 18)} ${t('Add loan')}</button></div>
+      ${has('loans.manage') ? html`<button class="btn primary" data-action="add">${icon('plus', 18)} ${t('Add loan')}</button>` : ''}</div>
     <p class="tiny muted mb">${t('Employees request advances from the app; approved requests appear here automatically. Installments are deducted by payroll and booked when the month is finalized.')}</p>
     <div class="card p0">${table([
       { label: t('Employee'), render: (l) => person(l, l.emp_code) },
@@ -339,7 +339,7 @@ export async function loans({ outlet }) {
       { label: t('Paid'), render: (l) => html`${money(l.paid_amount)}<div class="progress mt-s"><i style="width:${Math.round(l.paid_amount / l.principal * 100)}%"></i></div>` },
       { label: t('Remaining balance'), render: (l) => html`<b>${money(l.remaining)}</b>` },
       { label: t('Status'), render: (l) => badge(l.status === 'active' ? 'warn' : l.status === 'closed' ? 'ok' : 'cancelled', t(l.status)) },
-      { label: '', render: (l) => html`<button class="btn ghost sm" data-action="view" data-id="${l.id}">${t('View')}</button>${l.status === 'active' && can('admin') ? html` <button class="btn ghost sm" data-action="cancel" data-id="${l.id}">${t('Cancel')}</button>` : ''}` },
+      { label: '', render: (l) => html`<button class="btn ghost sm" data-action="view" data-id="${l.id}">${t('View')}</button>${l.status === 'active' && has('loans.cancel') ? html` <button class="btn ghost sm" data-action="cancel" data-id="${l.id}">${t('Cancel')}</button>` : ''}` },
     ], d.items)}</div>`);
   onAction(outlet, {
     add: () => formModal(t('Add loan'), [
@@ -373,9 +373,9 @@ export async function payItems({ outlet, query }) {
       { label: t('Amount'), render: (a) => html`<b>${money(a.amount)}</b>` }, { label: t('Reason'), render: (a) => a.reason },
       { label: t('Created'), render: (a) => html`${a.created_by_name || ''}<div class="tiny muted">${fmtDateTime(a.created_at)}</div>` },
       { label: t('Status'), render: (a) => html`${badge(a.status)}${a.approved_by_name ? html`<div class="tiny muted">${a.approved_by_name}</div>` : ''}` },
-      { label: '', render: (a) => html`<div class="row gap-s">${a.status === 'pending' && can('hr') && a.created_by !== S.me.id ? html`<button class="btn ok sm" data-action="rev" data-d="approved" data-id="${a.id}">${t('Approve')}</button>
+      { label: '', render: (a) => html`<div class="row gap-s">${a.status === 'pending' && has('pay_items.approve') && a.created_by !== S.me.id ? html`<button class="btn ok sm" data-action="rev" data-d="approved" data-id="${a.id}">${t('Approve')}</button>
         <button class="btn ghost sm" data-action="rev" data-d="rejected" data-id="${a.id}">${t('Reject')}</button>` : ''}
-        ${can('hr') ? html`<button class="icon-btn sm" data-action="del" data-id="${a.id}">${icon('trash', 14)}</button>` : ''}</div>` },
+        ${has('pay_items.approve') ? html`<button class="icon-btn sm" data-action="del" data-id="${a.id}">${icon('trash', 14)}</button>` : ''}</div>` },
     ], d.items)}</div>`);
   $('#m').onchange = (ev) => ev.target.value && go('/pay-items?month=' + ev.target.value);
   if (query.user) setTimeout(() => $('[data-action=add]', outlet)?.click(), 50);

@@ -6,7 +6,7 @@ import { icon } from '/shared/icons.js';
 import { table, person, badge, formModal, stackedBars, makeMap, csvDownloadUrl, avatar } from './ui.js';
 import dict from './i18n.js';
 import * as P from './pages.js';
-import { S, can } from './state.js';
+import { S, can, has, isAdmin } from './state.js';
 
 setDict(dict);
 const root = document.getElementById('root');
@@ -16,7 +16,7 @@ async function boot() {
     const r = await api('/auth/me');
     S.me = r.user; S.company = r.company; setTz(r.timezone);
     if (r.user.must_change_password) { location.href = '/app/'; return; }
-    if (!can('manager')) { mount(root, html`<div class="empty error">${t('This area is for managers and HR.')}<br><br><a class="btn primary" href="/app/">${t('Open employee app')}</a></div>`); return; }
+    if (!can('panel')) { mount(root, html`<div class="empty error">${t('This area is for managers and HR.')}<br><br><a class="btn primary" href="/app/">${t('Open employee app')}</a></div>`); return; }
     shell();
   } catch (e) {
     if (e instanceof ApiError && e.status === 401) { location.href = '/app/'; return; }
@@ -25,19 +25,22 @@ async function boot() {
 }
 onApi('unauth', () => { location.href = '/app/'; });
 
+// Each page: who may see it — 'panel' (anyone with a permission), 'admin' (system basics), or a list of permissions.
 const NAV = [
-  ['', 'Overview', 'activity', 'manager'], ['attendance', 'Attendance', 'usercheck', 'manager'], ['requests', 'Requests', 'doc', 'manager'],
-  ['schedules', 'Schedules', 'calendar', 'manager'], ['employees', 'Employees', 'users', 'manager'], ['penalties', 'Penalties', 'hourglass', 'manager'],
-  ['assignments', 'Assignments', 'clipboard', 'manager'], ['payroll', 'Payroll', 'money', 'hr'], ['loans', 'Loans & Advances', 'wallet', 'hr'], ['pay-items', 'Bonuses & Deductions', 'star', 'manager'], ['shifts', 'Shifts', 'shift', 'hr'],
-  ['locations', 'Locations', 'map', 'admin'], ['departments', 'Departments', 'building', 'hr'], ['setup', 'Holidays & Leave', 'calplus', 'hr'],
-  ['broadcast', 'Broadcast', 'send', 'hr'], ['settings', 'Settings', 'settings', 'admin'], ['audit', 'Audit Log', 'shield', 'admin'],
+  ['', 'Overview', 'activity', 'panel'], ['attendance', 'Attendance', 'usercheck', 'panel'], ['requests', 'Requests', 'doc', ['requests.review', 'requests.review_advance']],
+  ['schedules', 'Schedules', 'calendar', 'panel'], ['employees', 'Employees', 'users', 'panel'], ['penalties', 'Penalties', 'hourglass', 'panel'],
+  ['assignments', 'Assignments', 'clipboard', 'panel'], ['payroll', 'Payroll', 'money', ['payroll.prepare', 'payroll.pay', 'payroll.finalize']],
+  ['loans', 'Loans & Advances', 'wallet', ['loans.manage', 'loans.cancel', 'payroll.prepare']], ['pay-items', 'Bonuses & Deductions', 'star', ['pay_items.propose', 'pay_items.approve']],
+  ['shifts', 'Shifts', 'shift', 'admin'], ['locations', 'Locations', 'map', 'admin'], ['departments', 'Departments', 'building', 'admin'], ['setup', 'Holidays & Leave', 'calplus', 'admin'],
+  ['broadcast', 'Broadcast', 'send', ['broadcast.send']], ['settings', 'Settings', 'settings', 'admin'], ['audit', 'Audit Log', 'shield', ['audit.view']],
 ];
+const allowed = (spec) => spec === 'panel' ? can('panel') : spec === 'admin' ? isAdmin() : has(...spec);
 
 function shell() {
   mount(root, html`<div class="layout">
     <aside class="side" id="side">
       <div class="brand"><div class="brand-logo">${S.company.logo_text || 'H'}</div><div><b>${getLang() === 'ar' ? S.company.name_ar || S.company.name : S.company.name}</b><small>${t('Admin panel')}</small></div></div>
-      <nav>${NAV.filter(n => can(n[3])).map(([p, l, ic]) => html`<a href="#/${p}" data-nav="${p}">${icon(ic, 20)}<span>${t(l)}</span><em class="nav-count" data-count="${p}"></em></a>`)}</nav>
+      <nav>${NAV.filter(n => allowed(n[3])).map(([p, l, ic]) => html`<a href="#/${p}" data-nav="${p}">${icon(ic, 20)}<span>${t(l)}</span><em class="nav-count" data-count="${p}"></em></a>`)}</nav>
       <div class="side-foot">
         <a href="/app/" class="side-link">${icon('phone', 18)} ${t('Employee app')}</a>
         ${S.me.role === 'developer' ? html`<a href="/dev/" class="side-link">${icon('terminal', 18)} ${t('Developer console')}</a>` : ''}

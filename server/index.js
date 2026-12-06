@@ -8,7 +8,7 @@ const cookieParser = require('cookie-parser');
 const { rateLimit } = require('express-rate-limit');
 const config = require('./config');
 const db = require('./db');
-const { loadUser, requireAuth, requireRole } = require('./middleware/auth');
+const { loadUser, requireAuth, requireRole, requirePanel } = require('./middleware/auth');
 const csrf = require('./middleware/csrf');
 const errorHandler = require('./middleware/errors');
 const { HttpError } = require('./lib/errors');
@@ -83,7 +83,7 @@ function createApp() {
   api.use('/attendance', requireAuth, require('./routes/attendance'));
   api.use('/requests', requireAuth, require('./routes/requests'));
   api.use('/files', requireAuth, require('./routes/files'));
-  api.use('/admin', requireAuth, requireRole('manager'), require('./routes/admin'));
+  api.use('/admin', requireAuth, requirePanel, require('./routes/admin'));
   api.use('/dev', requireAuth, requireRole('developer'), require('./routes/dev'));
   api.use((_req, _res, next) => next(new HttpError(404, 'not_found', 'Unknown endpoint')));
   app.use('/api', api);

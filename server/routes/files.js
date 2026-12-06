@@ -12,7 +12,7 @@ r.get('/:id', async (req, res) => {
   const f = await db.get('SELECT * FROM files WHERE id = ?', req.params.id);
   if (!f) throw notFound();
   let allowed = f.owner_id === req.user.id || isHrUp(req.user);
-  if (!allowed && req.user.role === 'manager') {
+  if (!allowed && require('../lib/perms').permsOf(req.user).size) {
     const t = teamFilter(req.user, 'u');
     allowed = !!await db.get(`SELECT 1 FROM users u WHERE u.id = ? AND ${t.sql}`, f.owner_id, ...t.params);
   }

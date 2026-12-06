@@ -371,9 +371,11 @@ test('two sign-outs sent at the same moment are applied once (no double penalty)
 test('every money change needs a reason and is traceable to who did it and to whom', async () => {
   const hr = await login('hr@hudoor.local');
   const omar = await uid('omar@hudoor.local');
-  // salary change without a reason is refused; with a reason it is kept in the history and the employee is told
-  assert.equal((await hr.patch(`/admin/employees/${omar}`, { base_salary: 20000 })).body.error, 'reason_required');
-  assert.equal((await hr.patch(`/admin/employees/${omar}`, { base_salary: 20000, pay_reason: 'Annual raise 2027' })).status, 200);
+  // only the system administrator changes salaries; without a reason it is refused; with one it is kept and the employee is told
+  const admin = await login('admin@hudoor.local');
+  assert.equal((await hr.patch(`/admin/employees/${omar}`, { base_salary: 20000, pay_reason: 'Raise' })).status, 403);
+  assert.equal((await admin.patch(`/admin/employees/${omar}`, { base_salary: 20000 })).body.error, 'reason_required');
+  assert.equal((await admin.patch(`/admin/employees/${omar}`, { base_salary: 20000, pay_reason: 'Annual raise 2027' })).status, 200);
   const act = (await hr.get(`/admin/employees/${omar}/activity`)).body;
   assert.equal(act.salary[0].new_value, 20000); assert.equal(act.salary[0].reason, 'Annual raise 2027'); assert.ok(act.salary[0].changed_by_name);
   assert.ok(act.actions.some(a => a.action === 'employee.update' && a.actor));
@@ -409,4 +411,34 @@ test('nobody can act on their own money or attendance records', async () => {
   assert.equal((await hr.post(`/admin/penalties/${pid}/waive`, { reason: 'my own' })).status, 403);
   // reading one's own profile in the admin panel is still fine
   assert.equal((await hr.get(`/admin/employees/${me}`)).status, 200);
+});
+
+test('the system administrator sets each person\'s permissions; only the admin sets up the basics', async () => {
+  const admin = await login('admin@hudoor.local');
+  const hr = await login('hr@hudoor.local');
+  const hrId = await uid('hr@hudoor.local');
+  const mona = await uid('mona@hudoor.local');
+  // ready-made by role
+  const me = (await hr.get('/auth/me')).body.user;
+  assert.ok(me.permissions.includes('payroll.prepare')); assert.equal(me.is_admin, false);
+  // HR cannot touch the basics or permissions
+  assert.equal((await hr.post('/admin/shifts', { name: 'Night', start_time: '22:00', end_time: '06:00' })).status, 403);
+  assert.equal((await hr.post('/admin/holidays', { date: '2027-01-07', name: 'Christmas' })).status, 403);
+  assert.equal((await hr.put(`/admin/employees/${mona}/permissions`, { permissions: ['penalties.add'], reason: 'try' })).status, 403);
+  assert.equal((await hr.patch(`/admin/employees/${mona}`, { role: 'manager' })).status, 403);
+  // the admin removes payroll from HR: blocked at once, with a reason on record
+  const hrPerms = me.permissions.filter(p => p !== 'payroll.prepare');
+  assert.equal((await admin.put(`/admin/employees/${hrId}/permissions`, { permissions: hrPerms })).status, 400, 'reason required');
+  assert.equal((await admin.put(`/admin/employees/${hrId}/permissions`, { permissions: hrPerms, reason: 'Payroll moves to finance' })).status, 200);
+  assert.equal((await hr.get('/admin/payroll')).status, 403);
+  // a plain employee given one permission can use just that
+  const emp = await login('mona@hudoor.local');
+  assert.equal((await emp.get('/admin/employees')).status, 403);
+  assert.equal((await admin.put(`/admin/employees/${mona}/permissions`, { permissions: ['broadcast.send'], reason: 'Office announcements' })).status, 200);
+  assert.equal((await emp.post('/admin/broadcast', { title: 'Hello', body: 'Meeting at 10' })).status, 200);
+  assert.equal((await emp.get('/admin/payroll')).status, 403);
+  // back to role defaults
+  assert.equal((await admin.put(`/admin/employees/${hrId}/permissions`, { permissions: null, reason: 'Restore' })).status, 200);
+  assert.equal((await hr.get('/admin/payroll')).status, 200);
+  assert.ok(await db.get("SELECT 1 FROM audit_logs WHERE action = 'employee.permissions' AND target_user_id = ?", hrId));
 });

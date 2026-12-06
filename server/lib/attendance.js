@@ -114,8 +114,8 @@ async function resolveDevice(user, deviceId, req) {
     const id = await db.insert('INSERT INTO devices(user_id, device_hash, label, user_agent, status) VALUES (?,?,?,?,?)', user.id, hash, labelFromUa(ua), ua, status);
     dev = await db.get('SELECT * FROM devices WHERE id = ?', id);
     if (status === 'pending') {
-      for (const a of await db.all("SELECT id FROM users WHERE role IN ('hr','admin') AND status='active'")) {
-        await notify(a.id, `New device for ${user.name}`, `${dev.label} is waiting for approval`, '/admin/#/employees/' + user.id);
+      for (const hid of await require('./perms').holders('all.view', 'employees.security')) {
+        await notify(hid, `New device for ${user.name}`, `${dev.label} is waiting for approval`, '/admin/#/employees/' + user.id);
       }
     }
   } else {

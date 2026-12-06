@@ -58,6 +58,9 @@ r.get('/me', async (req, res) => {
       u.hire_date, d.name AS department, d.name_ar AS department_ar, m.name AS manager
     FROM users u LEFT JOIN departments d ON d.id = u.department_id LEFT JOIN users m ON m.id = u.manager_id WHERE u.id = ?`, req.user.id);
   const s = settings.get();
+  const P = require('../lib/perms');
+  u.permissions = [...P.permsOf(req.user)];
+  u.is_admin = P.isAdmin(req.user);
   res.json({ user: u, company: s.company, timezone: s.timezone,
     features: { require_selfie_in: s.attendance.require_selfie_in, require_selfie_out: s.attendance.require_selfie_out } });
 });

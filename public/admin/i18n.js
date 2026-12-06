@@ -51,7 +51,7 @@ const ar = {
   'Weekdays': 'أيام الأسبوع', 'Weekend days': 'أيام العطلة الأسبوعية', 'When': 'متى', 'Who': 'من', 'auto-refresh': 'تحديث تلقائي', 'count': 'عدد', 'days active': 'يوم جزاء فعّال',
   'deleted': 'تم الحذف', 'device': 'جهاز', 'min →': 'دقيقة ←', 'month': 'شهر', 'year': 'سنة', 'records': 'سجل', 'sessions ended': 'جلسات أُنهيت', 'shifts created': 'وردية أُنشئت',
   'Done': 'تم', 'Deductions total': 'إجمالي الخصومات', 'Employee code': 'كود الموظف', 'Coordinates ': 'الإحداثيات',
-  'employee': 'موظف', 'manager': 'مدير', 'hr': 'موارد بشرية', 'admin': 'مسؤول', 'developer': 'مطور', 'low': 'منخفضة', 'normal': 'عادية', 'high': 'عالية', 'urgent': 'عاجلة',
+  'employee': 'موظف', 'manager': 'مدير قسم', 'hr': 'موارد بشرية', 'admin': 'مدير النظام', 'developer': 'مطور', 'low': 'منخفضة', 'normal': 'عادية', 'high': 'عالية', 'urgent': 'عاجلة',
   'manual': 'يدوي', 'absence': 'غياب', 'early_leave': 'انصراف مبكر', 'app': 'التطبيق', 'system': 'النظام', 'Active ': 'نشط',
   'Sun': 'أحد', 'Mon': 'إثنين', 'Tue': 'ثلاثاء', 'Wed': 'أربعاء', 'Thu': 'خميس', 'Fri': 'جمعة', 'Sat': 'سبت',
   'Social insurance': 'التأمينات الاجتماعية', 'Income tax': 'ضريبة الدخل', 'Bonuses': 'المكافآت', 'Other deductions': 'خصومات أخرى', 'Loan installment': 'قسط السلفة', 'Gross': 'الإجمالي',
@@ -71,5 +71,12 @@ const ar = {
   'act.employee.create': 'إضافة الموظف', 'act.employee.update': 'تعديل بيانات الموظف', 'act.employee.reset_password': 'إعادة تعيين كلمة السر',
   'act.employee.unlock': 'فك قفل الحساب', 'act.employee.revoke_sessions': 'تسجيل خروج من كل الأجهزة', 'act.employee.settlement': 'تسوية نهاية الخدمة',
   'act.balance.set': 'تعديل رصيد إجازات', 'act.device.approved': 'اعتماد موبايل', 'act.device.blocked': 'حظر موبايل', 'act.device.deleted': 'حذف موبايل', 'act.device.pending': 'تعليق موبايل',
+  'Permissions': 'الصلاحيات', 'Who they can see': 'يشوف مين', 'Attendance & shifts': 'الحضور والورديات', 'Money': 'الفلوس', 'Other': 'أخرى',
+  'The system administrator always has every permission and is the only one who sets up the system basics.': 'مدير النظام معاه كل الصلاحيات دايمًا، وهو الوحيد اللي بيجهّز أساسيات النظام.',
+  'Customised by the system administrator': 'صلاحيات مخصّصة حددها مدير النظام', 'Ready-made permissions of the role "{r}"': 'الصلاحيات الجاهزة لدور "{r}"',
+  'Tick the role defaults': 'علّم الصلاحيات الجاهزة للدور', 'Back to role defaults': 'رجّع الصلاحيات الجاهزة', 'Save permissions': 'حفظ الصلاحيات',
+  'Save these permissions for {n}?': 'حفظ الصلاحيات دي لـ {n}؟', 'Go back to the ready-made permissions of the role "{r}"?': 'ترجع للصلاحيات الجاهزة لدور "{r}"؟',
+  'Setting up branches, shifts, holidays, leave types, departments, settings, salaries and permissions is reserved for the system administrator.': 'تجهيز الفروع والورديات والإجازات الرسمية وأنواع الإجازات والأقسام والإعدادات والمرتبات والصلاحيات لمدير النظام بس.',
+  'act.employee.permissions': 'تغيير الصلاحيات',
 };
 export default { en: {}, ar: { ...base.ar, ...ar } };

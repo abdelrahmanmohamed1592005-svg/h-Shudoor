@@ -438,6 +438,8 @@ CREATE INDEX IF NOT EXISTS idx_salary_changes_user ON salary_changes(user_id, id
 
 -- Later additions to existing tables (safe to re-run).
 ALTER TABLE payroll_adjustments ADD COLUMN IF NOT EXISTS review_note TEXT;
+-- Custom permissions chosen by the system administrator (JSON array); NULL = the role's defaults.
+ALTER TABLE users ADD COLUMN IF NOT EXISTS permissions TEXT;
 ALTER TABLE audit_logs ADD COLUMN IF NOT EXISTS target_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL;
 CREATE INDEX IF NOT EXISTS idx_audit_target ON audit_logs(target_user_id, id);
 

@@ -367,7 +367,7 @@ function pageMenu({ outlet }) {
     ['/directory', 'Employee Directory', 'list', '#0a95ff'], ['/payroll', 'Payroll', 'money', '#1fb36b'],
     ['/adjustments', 'My Adjustments', 'pencil', '#f39c12'],
   ];
-  const staff = ['manager', 'hr', 'admin', 'developer'].includes(ME.role);
+  const staff = ME.is_admin || (ME.permissions || []).length > 0; // anyone the admin gave a permission to
   mount(outlet, html`<header class="page-head menu-head">
       <button class="btn ghost lang-btn" data-action="lang">${t('Language')} ${icon('globe', 20)}</button><h1>${t('Menu')}</h1>${bell()}</header>
     <div class="tiny muted version">V 1.0.0</div>
