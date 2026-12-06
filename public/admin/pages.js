@@ -355,7 +355,7 @@ export async function employee({ outlet, params }) {
   const u = d.user;
   mount(outlet, html`<a href="#/employees" class="back-link">${icon('arrowL', 16, 'flip-rtl')} ${t('Employees')}</a>
     <div class="emp-head card"><div class="row gap">${avatar(u, 'lg')}<div><h2>${u.name}</h2><div class="muted">${u.title || ''} · ${u.emp_code}</div>
-      <div class="row gap-s mt-s wrap">${badge('info', t(u.role))}${badge(u.status === 'active' ? 'ok' : 'cancelled', t(u.status === 'active' ? 'Active' : 'Inactive'))}
+      <div class="row gap-s mt-s wrap">${badge('info', t(u.role))}${!u.is_admin && u.permissions?.length ? badge('warn', t('Can open the admin panel ({n} permissions)', { n: u.permissions.length })) : ''}${badge(u.status === 'active' ? 'ok' : 'cancelled', t(u.status === 'active' ? 'Active' : 'Inactive'))}
       ${u.locked_until && new Date(u.locked_until) > new Date() ? badge('bad', t('Locked')) : ''}</div></div></div>
       <div class="row gap wrap"><a class="btn ghost sm" href="#/pay-items?user=${u.id}">${icon('star', 16)} ${t('Bonus / deduction')}</a>
         <a class="btn ghost sm" href="#/penalties">${icon('hourglass', 16)} ${t('Penalties')}</a>

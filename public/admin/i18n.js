@@ -76,6 +76,7 @@ const ar = {
   'act.balance.set': 'تعديل رصيد إجازات', 'act.device.approved': 'اعتماد موبايل', 'act.device.blocked': 'حظر موبايل', 'act.device.deleted': 'حذف موبايل', 'act.device.pending': 'تعليق موبايل',
   'Permissions': 'الصلاحيات', 'Who they can see': 'يشوف مين', 'Attendance & shifts': 'الحضور والورديات', 'Money': 'الفلوس', 'Other': 'أخرى',
   'The system administrator always has every permission and is the only one who sets up the system basics.': 'مدير النظام معاه كل الصلاحيات دايمًا، وهو الوحيد اللي بيجهّز أساسيات النظام.',
+  'Can open the admin panel ({n} permissions)': 'بيفتح لوحة الإدارة ({n} صلاحية)',
   'Customised by the system administrator': 'صلاحيات مخصّصة حددها مدير النظام', 'Ready-made permissions of the role "{r}"': 'الصلاحيات الجاهزة لدور "{r}"',
   'Tick the role defaults': 'علّم الصلاحيات الجاهزة للدور', 'Back to role defaults': 'رجّع الصلاحيات الجاهزة', 'Save permissions': 'حفظ الصلاحيات',
   'Save these permissions for {n}?': 'حفظ الصلاحيات دي لـ {n}؟', 'Go back to the ready-made permissions of the role "{r}"?': 'ترجع للصلاحيات الجاهزة لدور "{r}"؟',

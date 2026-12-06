@@ -376,6 +376,11 @@ test('field check-ins are switched off: no visit nonce, no visit route', async (
   const c = await login('omar@hudoor.local');
   assert.equal((await c.post('/attendance/challenge', { purpose: 'visit' })).status, 400);
   assert.equal((await c.post('/attendance/visit', { place: 'Client site' })).status, 404);
+  // A plain employee has no permissions, so the app shows no admin-panel link and the panel API refuses them
+  const me = await c.get('/auth/me');
+  assert.equal(me.body.user.role, 'employee');
+  assert.deepEqual(me.body.user.permissions, []);
+  assert.equal((await c.get('/admin/employees')).status, 403);
   const adj = await c.get('/me/pay-adjustments');
   assert.ok(adj.body.items.every(a => ['bonus', 'deduction'].includes(a.kind)));
 });
