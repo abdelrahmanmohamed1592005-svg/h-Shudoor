@@ -1,13 +1,15 @@
 'use strict';
-// Core attendance engine: schedule state, geofenced check-in/out (one or more allowed locations), breaks.
+// Core attendance engine: schedule state, geofenced (one or more allowed locations) + selfie check-in/out, breaks.
 const db = require('../db');
 const settings = require('./settings');
 const T = require('./time');
 const { distanceM } = require('./geo');
 const { sha256, randomToken } = require('./security');
 const { bad, forbidden, conflict, notFound, HttpError } = require('./errors');
+const { saveDataUrl } = require('./files');
 const penalties = require('./penalties');
 const { notify } = require('./notify');
+const config = require('../config');
 
 const tz = () => settings.get().timezone;
 
@@ -79,6 +81,7 @@ function publicAttendance(a) {
     id: a.id, date: a.date, status: a.status, source: a.source,
     check_in_at: a.check_in_at, check_out_at: a.check_out_at,
     in_distance_m: a.in_distance_m, out_distance_m: a.out_distance_m,
+    in_selfie_id: a.in_selfie_id, out_selfie_id: a.out_selfie_id,
     in_location_id: a.in_location_id, out_location_id: a.out_location_id,
     late_minutes: a.late_minutes, early_leave_minutes: a.early_leave_minutes,
     break_minutes: a.break_minutes, worked_minutes: a.worked_minutes,
@@ -192,6 +195,16 @@ async function checkPosition(user, sc, pos, remote) {
   return { distance, flags, locationId };
 }
 
+async function saveSelfie(userId, dataUrl, required) {
+  if (!dataUrl) {
+    if (required) throw bad('selfie_required', 'A selfie is required');
+    return null;
+  }
+  return (await saveDataUrl(userId, 'selfie', dataUrl, {
+    allowed: ['image/jpeg', 'image/webp', 'image/png'], maxBytes: config.maxSelfieBytes, minBytes: config.minSelfieBytes,
+  })).id;
+}
+
 async function loadOwnSchedule(userId, scheduleId) {
   const row = await db.get(`${SCHEDULE_SQL} WHERE sc.id = ? AND sc.user_id = ?`, scheduleId, userId);
   if (!row) throw notFound('Shift not found');
@@ -209,6 +222,7 @@ async function checkIn(user, input, req) {
   const { dev, isNew } = await resolveDevice(user, input.device_id, req);
   const { distance, flags, locationId } = await checkPosition(user, sc, input, sc.remote);
   if (isNew) flags.push('new_device');
+  const selfieId = await saveSelfie(user.id, input.selfie, settings.get().attendance.require_selfie_in);
 
   const now = new Date();
   const lateRaw = T.minutesBetween(sc.starts_at, now);
@@ -217,8 +231,8 @@ async function checkIn(user, input, req) {
 
   return await db.tx(async () => {
     const id = await db.insert(`INSERT INTO attendance(user_id, schedule_id, date, status, source, check_in_at, in_lat, in_lng, in_accuracy,
-        in_distance_m, in_location_id, in_device_id, in_ip, late_minutes, flags)
-      VALUES (?,?,?,?, 'app', ?,?,?,?,?,?,?,?,?,?)`, user.id, sc.schedule_id, sc.date, status, now.toISOString(), input.lat, input.lng, input.accuracy, distance, locationId, dev.id, req.ip, late, JSON.stringify(flags));
+        in_distance_m, in_location_id, in_selfie_id, in_device_id, in_ip, late_minutes, flags)
+      VALUES (?,?,?,?, 'app', ?,?,?,?,?,?,?,?,?,?,?)`, user.id, sc.schedule_id, sc.date, status, now.toISOString(), input.lat, input.lng, input.accuracy, distance, locationId, selfieId, dev.id, req.ip, late, JSON.stringify(flags));
     if (late > 0) await penalties.applyLate(user.id, id, sc.date, late);
     return publicAttendance(await db.get('SELECT * FROM attendance WHERE id = ?', id));
   });
@@ -240,6 +254,7 @@ async function checkOut(user, input, req) {
   const { dev, isNew } = await resolveDevice(user, input.device_id, req);
   const { distance, flags, locationId } = await checkPosition(user, sc, input, sc.remote || att.status === 'remote');
   if (isNew) flags.push('new_device');
+  const selfieId = await saveSelfie(user.id, input.selfie, cfg.require_selfie_out);
   const now = new Date();
 
   return await db.tx(async () => {
@@ -252,8 +267,8 @@ async function checkOut(user, input, req) {
     const early = Math.max(0, T.minutesBetween(now, sc.ends_at));
     const allFlags = [...new Set([...JSON.parse(att.flags), ...flags.map(f => f === 'outside_geofence' ? 'out_outside_geofence' : f)])];
     if (breakMinutes > sc.shift.break_minutes) allFlags.push('break_overrun');
-    await db.run(`UPDATE attendance SET check_out_at=?, out_lat=?, out_lng=?, out_accuracy=?, out_distance_m=?, out_location_id=?,
-        out_device_id=?, out_ip=?, early_leave_minutes=?, break_minutes=?, worked_minutes=?, flags=? WHERE id=?`, now.toISOString(), input.lat, input.lng, input.accuracy, distance, locationId, dev.id, req.ip, early, breakMinutes, worked, JSON.stringify([...new Set(allFlags)]), att.id);
+    await db.run(`UPDATE attendance SET check_out_at=?, out_lat=?, out_lng=?, out_accuracy=?, out_distance_m=?, out_location_id=?, out_selfie_id=?,
+        out_device_id=?, out_ip=?, early_leave_minutes=?, break_minutes=?, worked_minutes=?, flags=? WHERE id=?`, now.toISOString(), input.lat, input.lng, input.accuracy, distance, locationId, selfieId, dev.id, req.ip, early, breakMinutes, worked, JSON.stringify([...new Set(allFlags)]), att.id);
     if (early > 0) await penalties.applyEarlyLeave(user.id, att.id, sc.date, early);
     if (breakMinutes > sc.shift.break_minutes) {
       await penalties.add({ userId: user.id, attendanceId: att.id, date: sc.date, rule: 'break_overrun',
@@ -281,7 +296,7 @@ async function endBreak(user, scheduleId) {
   return await loadOwnSchedule(user.id, scheduleId);
 }
 
-/** Field check-in during an active (signed-in, not on break) shift: live GPS + place. */
+/** Field check-in during an active (signed-in, not on break) shift: live GPS + live selfie + place. */
 async function visit(user, input, req) {
   await consumeChallenge(user.id, input.nonce, 'visit');
   const sc = await loadOwnSchedule(user.id, input.schedule_id);
@@ -293,12 +308,13 @@ async function visit(user, input, req) {
   const { dev, isNew } = await resolveDevice(user, input.device_id, req);
   const { flags } = await checkPosition(user, { location: null }, input, false);
   if (isNew) flags.push('new_device');
-  const id = await db.insert(`INSERT INTO visits(user_id, attendance_id, at, lat, lng, accuracy, place, note, device_id, ip, flags)
-    VALUES (?,?,?,?,?,?,?,?,?,?,?)`, user.id, att.id, T.nowIso(), input.lat, input.lng, input.accuracy, input.place, input.note || null, dev.id, req.ip, JSON.stringify(flags));
+  const selfieId = await saveSelfie(user.id, input.selfie, true);
+  const id = await db.insert(`INSERT INTO visits(user_id, attendance_id, at, lat, lng, accuracy, place, note, selfie_id, device_id, ip, flags)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`, user.id, att.id, T.nowIso(), input.lat, input.lng, input.accuracy, input.place, input.note || null, selfieId, dev.id, req.ip, JSON.stringify(flags));
   return publicVisit(await db.get('SELECT * FROM visits WHERE id = ?', id));
 }
 const publicVisit = (v) => ({ id: v.id, attendance_id: v.attendance_id, at: v.at, lat: v.lat, lng: v.lng, accuracy: v.accuracy,
-  place: v.place, note: v.note, flags: JSON.parse(v.flags || '[]') });
+  place: v.place, note: v.note, selfie_id: v.selfie_id, flags: JSON.parse(v.flags || '[]') });
 
 module.exports = {
   visit, publicVisit,

@@ -42,9 +42,9 @@ function client() {
 }
 async function login(email) { const c = client(); const r = await c.post('/auth/login', { email, password: 'Hudoor2026' }); assert.equal(r.status, 200, JSON.stringify(r.body)); return c; }
 const uid = async (email) => (await db.get('SELECT id FROM users WHERE email = ?', email)).id;
-// Minimal valid JPEG bytes (used for receipts / attachments)
+// Minimal valid JPEG bytes (unique per call so the duplicate check doesn't trigger)
 let n = 0;
-const jpeg = () => 'data:image/jpeg;base64,' + Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.from(`receipt-${n++}-`.repeat(600)), Buffer.from([0xff, 0xd9])]).toString('base64');
+const jpeg = () => 'data:image/jpeg;base64,' + Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.from(`selfie-${n++}-`.repeat(600)), Buffer.from([0xff, 0xd9])]).toString('base64');
 const BADR = { lat: 30.1366, lng: 31.7127 };
 
 /** Create a shift for "now" so check-in is open regardless of when the tests run. */
@@ -77,25 +77,31 @@ test('wrong password locks the account after repeated failures', async () => {
   await db.run("UPDATE users SET locked_until = NULL, failed_logins = 0 WHERE email = 'youssef@hudoor.local'");
 });
 
-test('full sign-in / sign-out with geofence, nonce and device binding', async () => {
+test('full sign-in / sign-out with geofence, selfie, nonce and device binding', async () => {
   const c = await login('mona@hudoor.local');
   const sid = await openShiftFor('mona@hudoor.local');
   const device_id = 'dev_mona_phone_0000000001';
   const punch = async (kind, extra = {}) => {
     const { body: { nonce } } = await c.post('/attendance/challenge', { purpose: kind });
-    return c.post('/attendance/check-' + kind, { schedule_id: sid, nonce, device_id, ...BADR, accuracy: 15, ...extra });
+    return c.post('/attendance/check-' + kind, { schedule_id: sid, nonce, device_id, ...BADR, accuracy: 15, selfie: jpeg(), ...extra });
   };
   // outside the geofence (Cairo downtown)
   let r = await punch('in', { lat: 30.0444, lng: 31.2357 });
   assert.equal(r.status, 400); assert.equal(r.body.error, 'outside_geofence');
   // bad GPS accuracy
   r = await punch('in', { accuracy: 900 }); assert.equal(r.body.error, 'low_accuracy');
+  // no selfie
+  r = await punch('in', { selfie: undefined }); assert.equal(r.body.error, 'selfie_required');
+  // a non-image pretending to be a JPEG
+  r = await punch('in', { selfie: 'data:image/jpeg;base64,' + Buffer.from('<script>alert(1)</script>'.repeat(300)).toString('base64') });
+  assert.equal(r.body.error, 'invalid_file_type');
   // replayed nonce
   const { body: { nonce } } = await c.post('/attendance/challenge', { purpose: 'in' });
-  const ok = await c.post('/attendance/check-in', { schedule_id: sid, nonce, device_id, ...BADR, accuracy: 15 });
+  const ok = await c.post('/attendance/check-in', { schedule_id: sid, nonce, device_id, ...BADR, accuracy: 15, selfie: jpeg() });
   assert.equal(ok.status, 200, JSON.stringify(ok.body));
+  assert.ok(ok.body.attendance.in_selfie_id);
   assert.ok(ok.body.attendance.in_location_id);
-  const replay = await c.post('/attendance/check-in', { schedule_id: sid, nonce, device_id, ...BADR, accuracy: 15 });
+  const replay = await c.post('/attendance/check-in', { schedule_id: sid, nonce, device_id, ...BADR, accuracy: 15, selfie: jpeg() });
   assert.equal(replay.body.error, 'challenge_invalid');
   // second sign-in for the same shift
   r = await punch('in'); assert.equal(r.status, 409);
@@ -105,13 +111,21 @@ test('full sign-in / sign-out with geofence, nonce and device binding', async ()
   // a second phone is held for approval
   await db.run("UPDATE attendance SET check_in_at = ? WHERE id = ?", new Date(Date.now() - 3 * 3600e3).toISOString(), ok.body.attendance.id);
   const { body: { nonce: n2 } } = await c.post('/attendance/challenge', { purpose: 'out' });
-  r = await c.post('/attendance/check-out', { schedule_id: sid, nonce: n2, device_id: 'another_phone_00000000001', ...BADR, accuracy: 15 });
+  r = await c.post('/attendance/check-out', { schedule_id: sid, nonce: n2, device_id: 'another_phone_00000000001', ...BADR, accuracy: 15, selfie: jpeg() });
   assert.equal(r.body.error, 'device_pending');
+  const same = jpeg();
   let { body: { nonce: n3 } } = await c.post('/attendance/challenge', { purpose: 'out' });
-  r = await c.post('/attendance/check-out', { schedule_id: sid, nonce: n3, device_id, ...BADR, accuracy: 15 });
+  r = await c.post('/attendance/check-out', { schedule_id: sid, nonce: n3, device_id, ...BADR, accuracy: 15, selfie: same });
   assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.ok(r.body.attendance.out_selfie_id);
   assert.ok(r.body.attendance.out_location_id);
   assert.ok(r.body.attendance.worked_minutes > 0);
+  // selfies are private: another employee cannot fetch them
+  const other = await login('omar@hudoor.local');
+  assert.equal((await other.get('/files/' + ok.body.attendance.in_selfie_id)).status, 404);
+  assert.equal((await c.get('/files/' + ok.body.attendance.in_selfie_id)).status, 200);
+  const mgr = await login('manager@hudoor.local');
+  assert.equal((await mgr.get('/files/' + ok.body.attendance.in_selfie_id)).status, 200);
 });
 
 test('a shift can have several work places, and an employee can have extra ones', async () => {
@@ -128,7 +142,7 @@ test('a shift can have several work places, and an employee can have extra ones'
   const alex = await mk('Alexandria office', ALEX);
   const punch = async (kind, p) => {
     const { body: { nonce } } = await c.post('/attendance/challenge', { purpose: kind });
-    return c.post('/attendance/check-' + kind, { schedule_id: sid, nonce, device_id, ...p, accuracy: 15 });
+    return c.post('/attendance/check-' + kind, { schedule_id: sid, nonce, device_id, ...p, accuracy: 15, selfie: jpeg() });
   };
   // Only Badr so far: downtown is refused, and the error names the nearest place
   let r = await punch('in', DOWNTOWN);
@@ -167,12 +181,24 @@ test('a shift can have several work places, and an employee can have extra ones'
   try {
     const mona = await login('mona@hudoor.local');
     const { body: { nonce } } = await mona.post('/attendance/challenge', { purpose: 'in' });
-    r = await mona.post('/attendance/check-in', { schedule_id: sid2, nonce, device_id: 'dev_mona_phone_0000000001', ...DOWNTOWN, accuracy: 15 });
+    r = await mona.post('/attendance/check-in', { schedule_id: sid2, nonce, device_id: 'dev_mona_phone_0000000001', ...DOWNTOWN, accuracy: 15, selfie: jpeg() });
     assert.equal(r.body.error, 'no_active_location');
   } finally {
     await db.run('UPDATE locations SET active = 1 WHERE id = ?', badr);
   }
   await admin.patch('/admin/employees/' + nourId, { location_ids: [] });
+});
+
+test('duplicate selfie bytes are refused', async () => {
+  const c = await login('youssef@hudoor.local');
+  const sid = await openShiftFor('youssef@hudoor.local');
+  const pic = jpeg();
+  const { body: { nonce } } = await c.post('/attendance/challenge', { purpose: 'in' });
+  assert.equal((await c.post('/attendance/check-in', { schedule_id: sid, nonce, device_id: 'yous_phone_00000000000001', ...BADR, accuracy: 10, selfie: pic })).status, 200);
+  await db.run("UPDATE attendance SET check_in_at = ? WHERE schedule_id = ?", new Date(Date.now() - 2 * 3600e3).toISOString(), sid);
+  const { body: { nonce: n2 } } = await c.post('/attendance/challenge', { purpose: 'out' });
+  const r = await c.post('/attendance/check-out', { schedule_id: sid, nonce: n2, device_id: 'yous_phone_00000000000001', ...BADR, accuracy: 10, selfie: pic });
+  assert.equal(r.body.error, 'duplicate_selfie');
 });
 
 test('employees cannot reach admin APIs or other people\'s data', async () => {
@@ -181,7 +207,7 @@ test('employees cannot reach admin APIs or other people\'s data', async () => {
   assert.equal((await c.get('/dev/health')).status, 403);
   const omarSched = (await db.get('SELECT id FROM schedules WHERE user_id = ? LIMIT 1', await uid('omar@hudoor.local'))).id;
   const { body: { nonce } } = await c.post('/attendance/challenge', { purpose: 'in' });
-  const r = await c.post('/attendance/check-in', { schedule_id: omarSched, nonce, device_id: 'dev_mona_phone_0000000001', ...BADR, accuracy: 10 });
+  const r = await c.post('/attendance/check-in', { schedule_id: omarSched, nonce, device_id: 'dev_mona_phone_0000000001', ...BADR, accuracy: 10, selfie: jpeg() });
   assert.equal(r.status, 404);
   const req = (await db.get('SELECT id FROM requests WHERE user_id != ? LIMIT 1', await uid('mona@hudoor.local'))).id;
   assert.equal((await c.post(`/requests/${req}/cancel`)).status, 409);
@@ -345,25 +371,26 @@ test('salary payout is recorded once and confirmed by the employee; settlement c
   assert.equal((await hr.post(`/admin/employees/${await uid('mariam@hudoor.local')}/settlement`, { last_day: today, reason: 'Resigned' })).status, 409);
 });
 
-test('field check-ins need an active sign-in and are visible to the manager', async () => {
+test('field check-ins need an active sign-in, a live selfie and are visible to the manager', async () => {
   const email = 'omar@hudoor.local';
   const c = await login(email);
   const sid = await openShiftFor(email);
   const device_id = 'dev_omar_phone_00000000001';
   const visit = async (extra = {}) => {
     const { body: { nonce } } = await c.post('/attendance/challenge', { purpose: 'visit' });
-    return c.post('/attendance/visit', { schedule_id: sid, nonce, device_id, lat: 30.2, lng: 31.5, accuracy: 20, place: 'Client site', ...extra });
+    return c.post('/attendance/visit', { schedule_id: sid, nonce, device_id, lat: 30.2, lng: 31.5, accuracy: 20, selfie: jpeg(), place: 'Client site', ...extra });
   };
   assert.equal((await visit()).status, 409); // not signed in yet
   const { body: { nonce } } = await c.post('/attendance/challenge', { purpose: 'in' });
-  assert.equal((await c.post('/attendance/check-in', { schedule_id: sid, nonce, device_id, ...BADR, accuracy: 15 })).status, 200);
+  assert.equal((await c.post('/attendance/check-in', { schedule_id: sid, nonce, device_id, ...BADR, accuracy: 15, selfie: jpeg() })).status, 200);
+  assert.equal((await visit({ selfie: undefined })).status, 400); // selfie mandatory
   const ok = await visit();
   assert.equal(ok.status, 200, JSON.stringify(ok.body));
   assert.equal(ok.body.visit.place, 'Client site');
   assert.equal((await visit()).status, 400); // too soon after the previous one
   // A nonce issued for sign-in cannot be reused for a visit
   const { body: { nonce: n2 } } = await c.post('/attendance/challenge', { purpose: 'in' });
-  assert.equal((await c.post('/attendance/visit', { schedule_id: sid, nonce: n2, device_id, lat: 30.2, lng: 31.5, accuracy: 20, place: 'X1' })).status, 400);
+  assert.equal((await c.post('/attendance/visit', { schedule_id: sid, nonce: n2, device_id, lat: 30.2, lng: 31.5, accuracy: 20, selfie: jpeg(), place: 'X1' })).status, 400);
   const mine = await c.get('/me/visits');
   assert.equal(mine.body.items.length, 1);
   const att = (await db.get('SELECT id FROM attendance WHERE schedule_id = ?', sid)).id;
@@ -401,12 +428,12 @@ test('two sign-outs sent at the same moment are applied once (no double penalty)
   const sid = await openShiftFor('mona@hudoor.local');
   const device_id = 'dev_mona_phone_0000000001';
   const { body: { nonce } } = await c.post('/attendance/challenge', { purpose: 'in' });
-  const r = await c.post('/attendance/check-in', { schedule_id: sid, nonce, device_id, ...BADR, accuracy: 15 });
+  const r = await c.post('/attendance/check-in', { schedule_id: sid, nonce, device_id, ...BADR, accuracy: 15, selfie: jpeg() });
   assert.equal(r.status, 200, JSON.stringify(r.body));
   await db.run('UPDATE attendance SET check_in_at = ? WHERE id = ?', new Date(Date.now() - 3600e3).toISOString(), r.body.attendance.id);
   const n1 = (await c.post('/attendance/challenge', { purpose: 'out' })).body.nonce;
   const n2 = (await c.post('/attendance/challenge', { purpose: 'out' })).body.nonce;
-  const out = (nonce) => c.post('/attendance/check-out', { schedule_id: sid, nonce, device_id, ...BADR, accuracy: 15 });
+  const out = (nonce) => c.post('/attendance/check-out', { schedule_id: sid, nonce, device_id, ...BADR, accuracy: 15, selfie: jpeg() });
   const res = await Promise.all([out(n1), out(n2)]);
   assert.deepEqual(res.map(x => x.status).sort(), [200, 409], JSON.stringify(res.map(x => x.body)));
   const p = await db.get("SELECT COUNT(*) n FROM penalties WHERE attendance_id = ? AND rule = 'early_leave'", r.body.attendance.id);

@@ -8,14 +8,14 @@ import { startPunch } from './punch.js';
 
 setDict(dict);
 const root = document.getElementById('root');
-let ME = null; let COMPANY = null;
+let ME = null; let COMPANY = null; let FEATURES = {};
 let router;
 
 // ---------------------------------------------------------------- boot
 async function boot() {
   try {
     const r = await api('/auth/me');
-    ME = r.user; COMPANY = r.company; setTz(r.timezone);
+    ME = r.user; COMPANY = r.company; FEATURES = r.features; setTz(r.timezone);
     document.title = `${COMPANY.name} — ${ME.name}`;
     if (ME.must_change_password) return renderChangePassword(true);
     renderShell();
@@ -198,7 +198,7 @@ function shiftCard(s) {
 }
 
 async function punch(shift, kind) {
-  const ok = await startPunch({ shift, kind });
+  const ok = await startPunch({ shift, kind, requireSelfie: kind === 'in' ? FEATURES.require_selfie_in : FEATURES.require_selfie_out });
   if (ok) { toast(kind === 'in' ? t('Signed in successfully') : t('Signed out successfully'), 'ok'); router.go(); }
 }
 
@@ -412,22 +412,25 @@ function pageHistory({ outlet, query }) {
 }
 
 async function pageCheckins({ outlet, query }) {
+  if (query.tab === 'photos') return pagePunchPhotos({ outlet, query });
   const month = query.month || todayIn().slice(0, 7);
   const [today, d] = await Promise.all([api('/attendance/today'), api('/me/visits', { query: { month } })]);
   const active = today.shifts.find(s => s.state === 'signed_in');
   const onBreak = today.shifts.some(s => s.state === 'on_break');
-  mount(outlet, html`${pageHead(t('Check-Ins'), { back: true })}
+  mount(outlet, html`${pageHead(t('Check-Ins'), { back: true })}${segTabs('visits', CHECKIN_TABS)}
     ${active ? html`<button class="btn primary block lg mb" data-action="visit">${icon('pin', 22)} ${t('New Check-In')}</button>`
     : !d.items.length ? html`<div class="empty-hero">${icon('map', 56)}<h3>${onBreak ? t('End your break before checking in') : t('You need to sign in before check in')}</h3>
         <p class="muted small">${t('Start with the first check in after sign in')}</p></div>`
     : html`<p class="small muted center mb">${onBreak ? t('End your break before checking in') : t('You need to sign in before check in')}</p>`}
     ${d.items.length ? html`<div class="row between mb"><b>${t('This month')}</b>${monthPicker(month)}</div>` : ''}
     <div class="list">${d.items.map(v => html`<article class="card row gap visit">
+      ${v.selfie_id ? html`<img class="vs-img" loading="lazy" src="/api/files/${v.selfie_id}" alt="">` : ''}
       <div class="grow"><b>${v.place}</b>${v.note ? html`<div class="small muted">${v.note}</div>` : ''}
         <div class="tiny muted">${fmtDate(v.date, { day: 'numeric', month: 'short' })} · ${fmtTime(v.at)}</div></div>
       <a class="icon-btn sm soft" target="_blank" rel="noopener noreferrer" href="https://www.openstreetmap.org/?mlat=${v.lat}&mlon=${v.lng}#map=17/${v.lat}/${v.lng}" aria-label="${t('Map')}">${icon('pin', 18)}</a></article>`)}</div>`);
   $('#month')?.addEventListener('change', (e) => e.target.value && router.navigate('/checkins?month=' + e.target.value));
   onAction(outlet, {
+    tab: (el) => router.navigate('/checkins?tab=' + el.dataset.s),
     visit: () => {
       const m = modal(html`<div class="modal-head"><h3>${t('New Check-In')}</h3><button class="icon-btn" data-close>${icon('x')}</button></div>
         <form id="vf"><label class="field"><span>${t('Place / client')}</span><input class="input" name="place" required minlength="2" maxlength="120" autocomplete="off"></label>
@@ -441,6 +444,19 @@ async function pageCheckins({ outlet, query }) {
       };
     },
   });
+}
+const CHECKIN_TABS = [['visits', 'Field check-ins'], ['photos', 'Sign-in photos']];
+
+async function pagePunchPhotos({ outlet, query }) {
+  onAction(outlet, { tab: (el) => router.navigate('/checkins?tab=' + el.dataset.s) });
+  await monthPage(outlet, query, '/me/history', 'Check-Ins', (items) => items.map(a => html`<article class="card checkin">
+    <div class="row between mb"><b>${fmtDate(a.date, { weekday: 'long', day: 'numeric', month: 'short' })}</b>${statusBadge(a.status)}</div>
+    <div class="ci-grid">
+      <div>${a.in_selfie_id ? html`<img class="selfie" loading="lazy" src="/api/files/${a.in_selfie_id}" alt="">` : html`<div class="selfie ph">${icon('camera', 30)}</div>`}
+        <div class="small mt-s"><b>${t('Sign In')}</b> ${fmtTime(a.check_in_at)}</div><div class="tiny muted">${a.in_distance_m != null ? `${a.in_distance_m} m` : ''}</div></div>
+      <div>${a.out_selfie_id ? html`<img class="selfie" loading="lazy" src="/api/files/${a.out_selfie_id}" alt="">` : html`<div class="selfie ph">${icon('camera', 30)}</div>`}
+        <div class="small mt-s"><b>${t('Sign Out')}</b> ${fmtTime(a.check_out_at)}</div><div class="tiny muted">${a.out_distance_m != null ? `${a.out_distance_m} m` : ''}</div></div>
+    </div>${flagsView(a.flags)}</article>`), { pre: segTabs('photos', CHECKIN_TABS), filter: (x) => x.filter(a => a.check_in_at) });
 }
 
 function pagePenalties({ outlet, query }) {

@@ -247,7 +247,8 @@ export async function settingsPage({ outlet }) {
       <button class="btn primary">${t('Save')}</button></form>
     <form class="card" data-key="timezone"><h3>${t('Time zone')}</h3><label class="field"><span>${t('IANA time zone')}</span><input class="input" name="value" value="${s.timezone}" dir="ltr"></label><button class="btn primary">${t('Save')}</button></form>
     <form class="card" data-key="attendance"><h3>${t('Attendance & anti-fraud')}</h3>
-      <div class="col gap-s mb">${sw('device_binding', A.device_binding, t('Bind employees to approved phones'))}${sw('allow_outside_geofence', A.allow_outside_geofence, t('Allow sign-in outside the geofence (flagged)'))}</div>
+      <div class="col gap-s mb">${sw('require_selfie_in', A.require_selfie_in, t('Require selfie at sign-in'))}${sw('require_selfie_out', A.require_selfie_out, t('Require selfie at sign-out'))}
+        ${sw('device_binding', A.device_binding, t('Bind employees to approved phones'))}${sw('allow_outside_geofence', A.allow_outside_geofence, t('Allow sign-in outside the geofence (flagged)'))}</div>
       <div class="grid-form">${num('max_gps_accuracy_m', A.max_gps_accuracy_m, t('Max GPS inaccuracy (m)'), { min: 10 })}${num('max_devices_per_user', A.max_devices_per_user, t('Max devices per employee'), { min: 1 })}
         ${num('max_travel_speed_kmh', A.max_travel_speed_kmh, t('Impossible-travel speed (km/h)'), { min: 20 })}${num('auto_checkout_after_hours', A.auto_checkout_after_hours, t('Auto sign-out after shift end (h)'), { min: 1 })}
         ${num('min_minutes_between_in_out', A.min_minutes_between_in_out, t('Min minutes between in/out'))}</div>

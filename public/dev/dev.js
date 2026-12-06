@@ -69,7 +69,7 @@ async function jobs({ outlet }) {
 }
 async function backups({ outlet }) {
   mount(outlet, html`<h1>Backups</h1><p class="muted small">Supabase takes automatic daily database backups (Dashboard → Database → Backups).
-    Below you can download an extra JSON export of every table (password and token hashes are never included). Receipts and attachments stay in Supabase Storage.</p>
+    Below you can download an extra JSON export of every table (password and token hashes are never included). Selfies and receipts stay in Supabase Storage.</p>
     <button class="btn primary mb" data-action="dl">${icon('download', 16)} Download JSON export</button>`);
   onAction(outlet, { dl: async (el) => {
     el.disabled = true;

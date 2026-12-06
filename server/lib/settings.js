@@ -5,6 +5,8 @@ const DEFAULTS = {
   company: { name: 'Hudoor', name_ar: 'حضور', logo_text: 'H', currency: 'EGP' },
   timezone: 'Africa/Cairo',
   attendance: {
+    require_selfie_in: true,
+    require_selfie_out: true,
     max_gps_accuracy_m: 100,          // reject fixes less accurate than this
     allow_outside_geofence: false,    // if true, record with a flag instead of rejecting
     device_binding: true,             // new phones need admin approval (first one auto-approved)

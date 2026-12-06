@@ -50,7 +50,7 @@ r.get('/overview', async (req, res) => {
     flagged, pending_requests: pendingReq, pending_devices: pendingDev,
     trend: T.dateRange(from, today).map(d => ({ date: d, on_time: tmap[d]?.on_time || 0, late: tmap[d]?.late || 0, absent: tmap[d]?.absent || 0 })),
     live: (await db.all(`SELECT a.id, a.user_id, u.name, u.avatar_color, u.title, a.status, a.check_in_at, a.check_out_at, a.in_lat, a.in_lng,
-        a.in_distance_m, a.late_minutes, a.flags, COALESCE(il.name, l.name) AS location,
+        a.in_distance_m, a.in_selfie_id, a.late_minutes, a.flags, COALESCE(il.name, l.name) AS location,
         EXISTS(SELECT 1 FROM breaks b WHERE b.attendance_id = a.id AND b.end_at IS NULL) AS on_break
       FROM attendance a JOIN users u ON u.id = a.user_id LEFT JOIN schedules sc ON sc.id = a.schedule_id
       LEFT JOIN shifts s ON s.id = sc.shift_id LEFT JOIN locations l ON l.id = COALESCE(sc.location_id, s.location_id)
@@ -424,7 +424,7 @@ const SETTING_SCHEMAS = {
   company: z.object({ name: z.string().trim().min(1).max(80), name_ar: z.string().trim().max(80), logo_text: z.string().trim().min(1).max(3), currency: z.string().trim().min(2).max(6) }),
   timezone: z.string().refine(v => { try { new Intl.DateTimeFormat('en', { timeZone: v }); return true; } catch { return false; } }, 'Unknown time zone'),
   attendance: z.object({
-    max_gps_accuracy_m: z.number().int().min(10).max(1000),
+    require_selfie_in: z.boolean(), require_selfie_out: z.boolean(), max_gps_accuracy_m: z.number().int().min(10).max(1000),
     allow_outside_geofence: z.boolean(), device_binding: z.boolean(), max_devices_per_user: z.number().int().min(1).max(10),
     max_travel_speed_kmh: z.number().min(20).max(2000), auto_checkout_after_hours: z.number().min(1).max(24),
     min_minutes_between_in_out: z.number().int().min(0).max(240), weekend_days: z.array(z.number().int().min(0).max(6)).max(6),

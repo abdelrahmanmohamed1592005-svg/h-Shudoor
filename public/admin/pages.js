@@ -54,7 +54,7 @@ export async function overview({ outlet }) {
     </section>` : ''}
     <section class="card mt"><div class="row between mb"><h3>${t('Live feed')}</h3><a class="btn ghost sm" href="#/attendance">${t('View all')} ${icon('arrowR', 16, 'flip-rtl')}</a></div>
       <div class="feed">${o.live.length ? o.live.map(a => html`<a class="feed-item" href="#/attendance?open=${a.id}">
-        ${avatar(a, '')}
+        ${a.in_selfie_id ? html`<img src="/api/files/${a.in_selfie_id}" alt="" loading="lazy">` : avatar(a, '')}
         <div class="grow"><b>${a.name}</b><div class="tiny muted">${a.location || ''} · ${fmtTime(a.check_in_at)}${a.in_distance_m != null ? ` · ${a.in_distance_m} m` : ''}</div>
           <div class="row wrap gap-s mt-s">${badge(a.status)}${a.on_break ? badge('warn', t('On break')) : ''}${a.check_out_at ? badge('done', t('Signed out')) : ''}${flagBadges(a.flags)}</div></div></a>`)
       : html`<div class="empty">${t('No check-ins yet today')}</div>`}</div></section>`);
@@ -103,6 +103,7 @@ export async function attendance({ outlet, query }) {
       { label: t('In'), render: (a) => html`${fmtTime(a.check_in_at)}${a.late_minutes ? html` <span class="tiny bad">+${a.late_minutes}m</span>` : ''}` },
       { label: t('Out'), render: (a) => fmtTime(a.check_out_at) },
       { label: t('Worked'), render: (a) => a.worked_minutes ? hm(a.worked_minutes) : '—' },
+      { label: t('Selfie'), render: (a) => a.in_selfie_id ? html`<img class="thumb" src="/api/files/${a.in_selfie_id}" alt="" loading="lazy">` : '—' },
       { label: t('Distance'), render: (a) => a.in_distance_m != null ? `${a.in_distance_m} m` : '—' },
       { label: t('Flags'), render: (a) => html`<div class="row wrap gap-s">${flagBadges(a.flags)}</div>` },
     ], d.items, { rowAttrs: (a) => html`class="clickable" data-action="open" data-id="${a.id}"` })}</div>`);
@@ -117,7 +118,8 @@ export async function attendance({ outlet, query }) {
 async function attendanceDetail(id) {
   const d = await api('/admin/attendance/' + Number(id));
   const a = d.attendance;
-  const punchBox = (place, label, at, dist, acc, dev) => html`<div class="sf"><div class="sf-label">${label} · <b>${fmtTime(at)}</b></div>
+  const punchBox = (fid, place, label, at, dist, acc, dev) => html`<div class="sf"><div class="sf-label">${label} · <b>${fmtTime(at)}</b></div>
+    ${fid ? html`<a href="/api/files/${fid}" target="_blank" rel="noopener"><img class="selfie" src="/api/files/${fid}" alt=""></a>` : html`<div class="selfie ph">${icon('camera', 34)}</div>`}
     <div class="small mt-s">${icon('pin', 14)} ${place || (at ? t('Outside the work area') : '—')}</div>
     <div class="tiny muted mt-s">${dist != null ? `${t('Distance')}: ${dist} m · ` : ''}${acc ? `±${Math.round(acc)} m` : ''}</div>
     ${dev ? html`<div class="tiny muted">${icon('device', 12)} ${dev.label} ${badge(dev.status)}</div>` : ''}</div>`;
@@ -127,13 +129,14 @@ async function attendanceDetail(id) {
     <div class="row wrap gap-s mb">${badge(a.status)} ${a.late_minutes ? badge('late', `${t('Late')} ${a.late_minutes}m`) : ''} ${a.early_leave_minutes ? badge('warn', `${t('Early leave')} ${a.early_leave_minutes}m`) : ''}
       ${badge('info', `${t('Worked')} ${hm(a.worked_minutes)}`)} ${badge('', `${t('Break')} ${a.break_minutes}m`)} ${badge('', t(a.source))} ${flagBadges(a.flags)}</div>
     <div class="detail-grid">
-      ${punchBox(a.in_location, t('Sign in'), a.check_in_at, a.in_distance_m, a.in_accuracy, d.in_device)}
-      ${punchBox(a.out_location, t('Sign out'), a.check_out_at, a.out_distance_m, a.out_accuracy, d.out_device)}
+      ${punchBox(a.in_selfie_id, a.in_location, t('Sign in'), a.check_in_at, a.in_distance_m, a.in_accuracy, d.in_device)}
+      ${punchBox(a.out_selfie_id, a.out_location, t('Sign out'), a.check_out_at, a.out_distance_m, a.out_accuracy, d.out_device)}
       <div class="sf"><div class="sf-label">${t('Location')}</div><div id="dmap" class="map-md"></div>
         <div class="tiny muted mt-s">${a.in_location || d.shift?.location || ''}${a.in_ip ? ` · IP ${a.in_ip}` : ''}</div></div>
     </div>
     ${d.breaks.length ? html`<h4 class="mt">${t('Breaks')}</h4><div class="small">${d.breaks.map(b => html`<div>${fmtTime(b.start_at)} → ${fmtTime(b.end_at)} (${b.minutes}m)</div>`)}</div>` : ''}
     ${d.visits?.length ? html`<h4 class="mt">${t('Field check-ins')}</h4>${d.visits.map(v => html`<div class="row gap small mt-s">
+      ${v.selfie_id ? html`<a href="/api/files/${v.selfie_id}" target="_blank" rel="noopener"><img src="/api/files/${v.selfie_id}" alt="" style="width:44px;height:44px;border-radius:10px;object-fit:cover"></a>` : ''}
       <div class="grow"><b>${v.place}</b>${v.note ? html` — ${v.note}` : ''}<div class="tiny muted">${fmtTime(v.at)} · ±${Math.round(v.accuracy)} m ${v.flags.map(f => badge('warn', t(f)))}</div></div>
       <a class="btn ghost sm" target="_blank" rel="noopener noreferrer" href="https://www.openstreetmap.org/?mlat=${v.lat}&mlon=${v.lng}#map=17/${v.lat}/${v.lng}">${t('Map')}</a></div>`)}` : ''}
     ${d.penalties.length ? html`<h4 class="mt">${t('Penalties')}</h4>${d.penalties.map(p => html`<div class="row between small"><span>${p.reason}</span><span>${fmtNum(p.days)} ${t('day(s)')} ${badge(p.status === 'waived' ? 'waived' : 'bad', t(p.status))}</span></div>`)}` : ''}
