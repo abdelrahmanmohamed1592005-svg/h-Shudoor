@@ -763,3 +763,8 @@ test('joining or leaving mid-month: paid working days, and the weekly day off on
   const p = (await hr.get(`/admin/employees/${await uid('nour@hudoor.local')}/settlement?last_day=2027-11-30`)).body;
   assert.equal(p.leave_days, 0); assert.equal(p.leave_amount, 0);
 });
+
+test('leaving on the last day of the month is a complete month: full pay with all the month\'s days off', async () => {
+  const { employedDays } = require('../server/lib/payroll');
+  assert.equal(employedDays({ status: 'inactive', contract_end_date: '2027-11-30' }, '2027-11', [5, 6]).full, true);
+});
