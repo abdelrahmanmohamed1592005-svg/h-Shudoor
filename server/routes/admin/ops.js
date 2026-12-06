@@ -95,7 +95,7 @@ r.get('/attendance', validate(attQuery, 'query'), async (req, res) => {
 r.get('/attendance/:id', async (req, res) => {
   const a = await db.get('SELECT * FROM attendance WHERE id = ?', id(req.params.id));
   if (!a) throw notFound();
-  const u = await assertCanManage(req.user, a.user_id);
+  const u = await assertCanManage(req.user, a.user_id, { allowSelf: true });
   const sc = a.schedule_id ? await db.get(`SELECT sc.date, s.name, s.start_time, s.end_time, l.name AS location, l.lat, l.lng, l.radius_m
     FROM schedules sc JOIN shifts s ON s.id = sc.shift_id LEFT JOIN locations l ON l.id = COALESCE(sc.location_id, s.location_id) WHERE sc.id = ?`, a.schedule_id) : null;
   const dev = async (did) => did ? await db.get('SELECT id, label, status, user_agent FROM devices WHERE id = ?', did) : null;
@@ -111,7 +111,7 @@ r.get('/attendance/:id', async (req, res) => {
 r.patch('/attendance/:id', requireRole('hr'), validate(z.object({
   status: z.enum(['present', 'late', 'absent', 'leave', 'remote', 'holiday']).optional(),
   check_in_time: time.nullable().optional(), check_out_time: time.nullable().optional(),
-  notes: z.string().max(500).optional(), clear_flags: z.boolean().optional(),
+  notes: z.string().trim().min(3, 'Write the reason for this change').max(500), clear_flags: z.boolean().optional(),
 })), async (req, res) => {
   const a = await db.get('SELECT * FROM attendance WHERE id = ?', id(req.params.id));
   if (!a) throw notFound();
@@ -124,7 +124,8 @@ r.patch('/attendance/:id', requireRole('hr'), validate(z.object({
   const worked = inAt && outAt ? Math.max(0, T.minutesBetween(inAt, outAt) - a.break_minutes) : 0;
   const flags = b.clear_flags ? ['edited'] : [...new Set([...JSON.parse(a.flags), 'edited'])];
   await db.run("UPDATE attendance SET status = ?, check_in_at = ?, check_out_at = ?, worked_minutes = ?, notes = ?, flags = ?, source = 'manual' WHERE id = ?", b.status || a.status, inAt, outAt, worked, b.notes ?? a.notes, JSON.stringify(flags), a.id);
-  await audit(req, 'attendance.edit', 'attendance', a.id, { before: { status: a.status, in: a.check_in_at, out: a.check_out_at }, after: { status: b.status, in: inAt, out: outAt } });
+  await audit(req, 'attendance.edit', 'attendance', a.id, { user_id: a.user_id, date: a.date, reason: b.notes, before: { status: a.status, in: a.check_in_at, out: a.check_out_at }, after: { status: b.status || a.status, in: inAt, out: outAt } });
+  await notify(a.user_id, 'Your attendance was edited', `${a.date}: ${b.notes}`, '/app/#/history');
   res.json({ ok: true });
 });
 
@@ -153,14 +154,15 @@ r.get('/requests', validate(z.object({
     WHERE ${where.join(' AND ')} ORDER BY r.status = 'pending' DESC, r.id DESC LIMIT 1000`, ...p);
   res.json({ items: items.map(i => ({ ...i, payload: JSON.parse(i.payload) })) });
 });
-r.post('/requests/:id/review', validate(z.object({ decision: z.enum(['approved', 'rejected']), note: z.string().max(500).optional() })), async (req, res) => {
+r.post('/requests/:id/review', validate(z.object({ decision: z.enum(['approved', 'rejected']), note: z.string().trim().max(500).optional() })), async (req, res) => {
+  if (req.body.decision === 'rejected' && !(req.body.note?.length >= 3)) throw bad('reason_required', 'Write the reason for rejecting');
   const rq = await db.get('SELECT user_id, type FROM requests WHERE id = ?', id(req.params.id));
   if (!rq) throw notFound();
   if (rq.user_id === req.user.id) throw forbidden('You cannot review your own request');
   await assertCanManage(req.user, rq.user_id);
   if (rq.type === 'advance' && !['hr', 'admin', 'developer'].includes(req.user.role)) throw forbidden('Salary advances are approved by HR');
   const out = await R.review(id(req.params.id), req.user, req.body.decision, req.body.note);
-  await audit(req, 'request.' + req.body.decision, 'request', out.id, { type: out.type, user_id: out.user_id });
+  await audit(req, 'request.' + req.body.decision, 'request', out.id, { type: out.type, user_id: out.user_id, amount: out.amount, days: out.days, note: req.body.note });
   res.json({ ok: true, request: out });
 });
 
@@ -192,7 +194,7 @@ r.post('/penalties/:id/waive', validate(z.object({ reason: z.string().trim().min
   await locks.assertOpen(p.date, 'This penalty');
   await db.run("UPDATE penalties SET status = 'waived', waived_by = ?, waive_reason = ? WHERE id = ?", req.user.id, req.body.reason, p.id);
   await notify(p.user_id, 'A penalty was waived', req.body.reason, '/app/#/penalties');
-  await audit(req, 'penalty.waive', 'penalty', p.id, { reason: req.body.reason });
+  await audit(req, 'penalty.waive', 'penalty', p.id, { user_id: p.user_id, date: p.date, days: p.days, reason: req.body.reason });
   res.json({ ok: true });
 });
 
@@ -261,7 +263,7 @@ r.post('/payroll/:id/pay', requireRole('hr'), validate(z.object({
 
 // ---------- End-of-service settlement (HR+) ----------
 r.get('/employees/:id/settlement', requireRole('hr'), validate(z.object({ last_day: date, other_amount: z.coerce.number().min(0).max(10_000_000).optional() }), 'query'), async (req, res) => {
-  const u = await assertCanManage(req.user, id(req.params.id));
+  const u = await assertCanManage(req.user, id(req.params.id), { allowSelf: true });
   res.json(await require('../../lib/settlement').preview(u, req.q.last_day, req.q.other_amount || 0));
 });
 r.post('/employees/:id/settlement', requireRole('hr'), validate(z.object({ last_day: date, reason: z.string().trim().min(3).max(300), other_amount: z.number().min(0).max(10_000_000).optional() })), async (req, res) => {
@@ -303,7 +305,8 @@ r.post('/loans/:id/cancel', requireRole('admin'), validate(z.object({ reason: z.
   if (!l) throw notFound();
   if (l.status !== 'active') throw bad('not_active', 'Only active loans can be cancelled');
   await db.run("UPDATE loans SET status = 'cancelled', note = COALESCE(note,'') || ' | cancelled: ' || ? WHERE id = ?", req.body.reason, l.id);
-  await audit(req, 'loan.cancel', 'loan', l.id, { reason: req.body.reason, remaining: l.principal - l.paid_amount });
+  await audit(req, 'loan.cancel', 'loan', l.id, { user_id: l.user_id, reason: req.body.reason, remaining: l.principal - l.paid_amount });
+  await notify(l.user_id, 'Your advance was cancelled', `${req.body.reason}`, '/app/#/payroll');
   res.json({ ok: true });
 });
 
@@ -333,25 +336,29 @@ r.post('/payroll-adjustments', validate(z.object({
   await audit(req, 'payroll_adjustment.create', 'payroll_adjustment', aid, { ...b, status: hr ? 'approved' : 'pending' });
   res.status(201).json({ ok: true, id: aid, status: hr ? 'approved' : 'pending' });
 });
-r.post('/payroll-adjustments/:id/review', requireRole('hr'), validate(z.object({ decision: z.enum(['approved', 'rejected']) })), async (req, res) => {
+r.post('/payroll-adjustments/:id/review', requireRole('hr'), validate(z.object({ decision: z.enum(['approved', 'rejected']), note: z.string().trim().max(300).optional() })), async (req, res) => {
+  if (req.body.decision === 'rejected' && !(req.body.note?.length >= 3)) throw bad('reason_required', 'Write the reason for rejecting');
   const a = await db.get('SELECT * FROM payroll_adjustments WHERE id = ?', id(req.params.id));
   if (!a) throw notFound();
   if (a.status !== 'pending') throw bad('already_reviewed', 'Already reviewed');
   if (a.created_by === req.user.id || a.user_id === req.user.id) throw forbidden('A different person must approve this');
   await assertCanManage(req.user, a.user_id);
   await locks.assertOpen(a.month, 'This payroll month');
-  const ch = (await db.run("UPDATE payroll_adjustments SET status = ?, approved_by = ? WHERE id = ? AND status = 'pending'", req.body.decision, req.user.id, a.id)).changes;
+  const ch = (await db.run("UPDATE payroll_adjustments SET status = ?, approved_by = ?, review_note = ? WHERE id = ? AND status = 'pending'", req.body.decision, req.user.id, req.body.note || null, a.id)).changes;
   if (!ch) throw bad('already_reviewed', 'Already reviewed');
   if (req.body.decision === 'approved') await notify(a.user_id, a.kind === 'bonus' ? 'You received a bonus' : 'A deduction was recorded', `${a.amount} — ${a.reason} (${a.month})`, '/app/#/payroll');
-  await audit(req, 'payroll_adjustment.' + req.body.decision, 'payroll_adjustment', a.id);
+  await audit(req, 'payroll_adjustment.' + req.body.decision, 'payroll_adjustment', a.id, { user_id: a.user_id, kind: a.kind, amount: a.amount, month: a.month, reason: a.reason, note: req.body.note });
+  if (req.body.decision === 'rejected' && a.created_by) await notify(a.created_by, `Your ${a.kind} proposal was rejected`, req.body.note, '/admin/#/pay-items');
   res.json({ ok: true });
 });
-r.delete('/payroll-adjustments/:id', requireRole('hr'), async (req, res) => {
+r.post('/payroll-adjustments/:id/delete', requireRole('hr'), validate(z.object({ reason: z.string().trim().min(3, 'Write the reason').max(300) })), async (req, res) => {
   const a = await db.get('SELECT * FROM payroll_adjustments WHERE id = ?', id(req.params.id));
   if (!a) throw notFound();
+  await assertCanManage(req.user, a.user_id);
   await locks.assertOpen(a.month, 'This payroll month');
   await db.run('DELETE FROM payroll_adjustments WHERE id = ?', a.id);
-  await audit(req, 'payroll_adjustment.delete', 'payroll_adjustment', a.id, a);
+  await audit(req, 'payroll_adjustment.delete', 'payroll_adjustment', a.id, { ...a, delete_reason: req.body.reason });
+  if (a.status === 'approved') await notify(a.user_id, a.kind === 'bonus' ? 'A bonus was removed' : 'A deduction was removed', `${a.amount} (${a.month}): ${req.body.reason}`, '/app/#/payroll');
   res.json({ ok: true });
 });
 

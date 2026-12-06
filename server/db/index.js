@@ -94,11 +94,31 @@ const db = {
     const client = await pool.connect();
     try {
       await client.query("BEGIN READ ONLY; SET LOCAL statement_timeout = '5s'; SET LOCAL ROLE hudoor_sql");
-      return await fn(client);
+      const out = await fn(client);
+      // Belt and braces: if the statement managed to change its role, discard the result.
+      const { rows: [who] } = await client.query('SELECT current_user AS u');
+      if (who.u !== 'hudoor_sql') throw Object.assign(new Error('The query changed its role'), { code: 'role_escape' });
+      return out;
     } finally { await client.query('ROLLBACK').catch(() => {}); client.release(); }
   },
+  /** Create/update the schema. One instance at a time (several serverless instances may start together). */
   async migrate() {
-    await pool.query(fs.readFileSync(path.join(__dirname, 'schema.sql'), 'utf8'));
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query("SELECT pg_advisory_xact_lock(hashtext('hudoor_migrate'))");
+      const sql = fs.readFileSync(path.join(__dirname, 'schema.sql'), 'utf8');
+      await client.query(sql);
+      await client.query('INSERT INTO schema_meta(id, hash) VALUES (1, $1) ON CONFLICT (id) DO UPDATE SET hash = excluded.hash', [db.schemaHash()]);
+      await client.query('COMMIT');
+    } catch (e) { await client.query('ROLLBACK').catch(() => {}); throw e; } finally { client.release(); }
+  },
+  /** Fingerprint of schema.sql: when it changes (a new deploy), the schema is re-applied once. */
+  schemaHash() { return require('crypto').createHash('sha256').update(fs.readFileSync(path.join(__dirname, 'schema.sql'))).digest('hex'); },
+  async schemaIsCurrent() {
+    const t = await db.get("SELECT to_regclass('public.schema_meta') AS t");
+    if (!t.t) return false;
+    return (await db.get('SELECT hash FROM schema_meta WHERE id = 1'))?.hash === db.schemaHash();
   },
   async close() { await pool.end(); },
 };

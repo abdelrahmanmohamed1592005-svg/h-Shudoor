@@ -176,7 +176,7 @@ test('manager approves team leave; balance is deducted; self-approval blocked', 
   const after = (await emp.get('/me/dashboard')).body.balances.find(b => b.code === 'annual').remaining;
   assert.equal(before - after, 1);
   // reviewing twice is refused
-  assert.equal((await m.post(`/admin/requests/${c.body.id}/review`, { decision: 'rejected' })).status, 409);
+  assert.equal((await m.post(`/admin/requests/${c.body.id}/review`, { decision: 'rejected', note: 'Changed my mind' })).status, 409);
   // a manager cannot approve their own request
   const own = await m.post('/requests', { type: 'remote', start_date: d, end_date: d, reason: 'Working from home' });
   assert.equal((await m.post(`/admin/requests/${own.body.id}/review`, { decision: 'approved' })).status, 403);
@@ -267,6 +267,10 @@ test('read-only SQL console refuses writes and hides secrets', async () => {
   assert.equal((await d.post('/dev/sql', { sql: 'SELECT row_to_json(u) FROM users u' })).status, 400);
   assert.equal((await d.post('/dev/sql', { sql: 'SELECT 1; DELETE FROM users' })).status, 400);
   assert.equal((await d.post('/dev/sql', { sql: "SELECT lo_export(0, '/tmp/x')" })).status, 400);
+  // the console cannot switch back to the owner role and read secrets through dynamic SQL
+  const esc = await d.post('/dev/sql', { sql: "SELECT set_config('role','none',true), query_to_xml('select pass'||'word_h'||'ash from users',true,false,'')" });
+  assert.equal(esc.status, 400); assert.doesNotMatch(JSON.stringify(esc.body), /scrypt/);
+  await assert.rejects(db.readOnly((c) => c.query("SELECT set_config('role','none',true)")), /changed its role/);
   const r = await d.post('/dev/sql', { sql: 'SELECT id, email, role FROM users ORDER BY id LIMIT 3' });
   assert.equal(r.status, 200, JSON.stringify(r.body));
   assert.equal(r.body.rows.length, 3);
@@ -345,4 +349,64 @@ test('scheduled jobs endpoint needs the cron secret', async () => {
   const anon = client();
   assert.equal((await anon.get('/cron/jobs')).status, 401);
   assert.equal((await anon.get('/cron/jobs', { authorization: 'Bearer wrong' })).status, 401);
+});
+
+test('two sign-outs sent at the same moment are applied once (no double penalty)', async () => {
+  const c = await login('mona@hudoor.local');
+  const sid = await openShiftFor('mona@hudoor.local');
+  const device_id = 'dev_mona_phone_0000000001';
+  const { body: { nonce } } = await c.post('/attendance/challenge', { purpose: 'in' });
+  const r = await c.post('/attendance/check-in', { schedule_id: sid, nonce, device_id, ...BADR, accuracy: 15, selfie: jpeg() });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  await db.run('UPDATE attendance SET check_in_at = ? WHERE id = ?', new Date(Date.now() - 3600e3).toISOString(), r.body.attendance.id);
+  const n1 = (await c.post('/attendance/challenge', { purpose: 'out' })).body.nonce;
+  const n2 = (await c.post('/attendance/challenge', { purpose: 'out' })).body.nonce;
+  const out = (nonce) => c.post('/attendance/check-out', { schedule_id: sid, nonce, device_id, ...BADR, accuracy: 15, selfie: jpeg() });
+  const res = await Promise.all([out(n1), out(n2)]);
+  assert.deepEqual(res.map(x => x.status).sort(), [200, 409], JSON.stringify(res.map(x => x.body)));
+  const p = await db.get("SELECT COUNT(*) n FROM penalties WHERE attendance_id = ? AND rule = 'early_leave'", r.body.attendance.id);
+  assert.ok(p.n <= 1, 'early-leave penalty recorded at most once');
+});
+
+test('every money change needs a reason and is traceable to who did it and to whom', async () => {
+  const hr = await login('hr@hudoor.local');
+  const omar = await uid('omar@hudoor.local');
+  // salary change without a reason is refused; with a reason it is kept in the history and the employee is told
+  assert.equal((await hr.patch(`/admin/employees/${omar}`, { base_salary: 20000 })).body.error, 'reason_required');
+  assert.equal((await hr.patch(`/admin/employees/${omar}`, { base_salary: 20000, pay_reason: 'Annual raise 2027' })).status, 200);
+  const act = (await hr.get(`/admin/employees/${omar}/activity`)).body;
+  assert.equal(act.salary[0].new_value, 20000); assert.equal(act.salary[0].reason, 'Annual raise 2027'); assert.ok(act.salary[0].changed_by_name);
+  assert.ok(act.actions.some(a => a.action === 'employee.update' && a.actor));
+  assert.ok(await db.get("SELECT 1 FROM notifications WHERE user_id = ? AND title = 'Your salary was updated'", omar));
+  // other fields can still be edited without a reason
+  assert.equal((await hr.patch(`/admin/employees/${omar}`, { title: 'Engineer' })).status, 200);
+  // rejecting a request needs a reason
+  const emp = await login('omar@hudoor.local');
+  const rq = await emp.post('/requests', { type: 'remote', start_date: T.addDays(T.localDate(settings.get().timezone), 40), reason: 'Home' });
+  assert.equal(rq.status, 201, JSON.stringify(rq.body));
+  assert.equal((await hr.post(`/admin/requests/${rq.body.id}/review`, { decision: 'rejected' })).body.error, 'reason_required');
+  assert.equal((await hr.post(`/admin/requests/${rq.body.id}/review`, { decision: 'rejected', note: 'Team is short' })).status, 200);
+  // deleting a bonus needs a reason and the employee sees who added it
+  const month = T.addDays(T.localDate(settings.get().timezone), 40).slice(0, 7);
+  const b = await hr.post('/admin/payroll-adjustments', { user_id: omar, month, kind: 'bonus', amount: 500, reason: 'Great quarter' });
+  const mine = (await emp.get('/me/pay-adjustments')).body.items.find(x => x.id === b.body.id);
+  assert.ok(mine.created_by_name);
+  assert.equal((await hr.post(`/admin/payroll-adjustments/${b.body.id}/delete`, {})).status, 400);
+  assert.equal((await hr.post(`/admin/payroll-adjustments/${b.body.id}/delete`, { reason: 'Entered twice' })).status, 200);
+  const del = await db.get("SELECT actor_id, target_user_id, meta FROM audit_logs WHERE action = 'payroll_adjustment.delete' ORDER BY id DESC LIMIT 1");
+  assert.equal(del.target_user_id, omar); assert.match(del.meta, /Entered twice/);
+});
+
+test('nobody can act on their own money or attendance records', async () => {
+  const hr = await login('hr@hudoor.local');
+  const me = await uid('hr@hudoor.local');
+  const month = T.addDays(T.localDate(settings.get().timezone), 40).slice(0, 7);
+  const lt = (await db.get("SELECT id FROM leave_types WHERE code='annual'")).id;
+  assert.equal((await hr.put(`/admin/employees/${me}/balances`, { leave_type_id: lt, period_key: month.slice(0, 4), entitled: 99, used: 0, reason: 'mine' })).status, 403);
+  assert.equal((await hr.post('/admin/loans', { user_id: me, principal: 1000, installments: 2, start_month: month, note: 'for me' })).status, 403);
+  assert.equal((await hr.post('/admin/penalties', { user_id: me, date: month + '-10', days: 1, reason: 'test' })).status, 403);
+  const pid = await db.insert("INSERT INTO penalties(user_id, date, rule, reason, days) VALUES (?, ?, 'manual', 'x', 1)", me, month + '-11');
+  assert.equal((await hr.post(`/admin/penalties/${pid}/waive`, { reason: 'my own' })).status, 403);
+  // reading one's own profile in the admin panel is still fine
+  assert.equal((await hr.get(`/admin/employees/${me}`)).status, 200);
 });

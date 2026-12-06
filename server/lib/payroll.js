@@ -101,14 +101,12 @@ const COLS = ['base', 'allowances', 'bonuses', 'claims', 'overtime', 'gross', 'p
 /** Create or recalculate a draft run. Finalized runs are immutable. */
 async function generate(month, actorId) {
   return await db.tx(async () => {
-    let run = await db.get('SELECT * FROM payroll_runs WHERE month = ?', month);
+    // Lock the run so a recalculation can never overlap with finalizing the same month.
+    await db.run('INSERT INTO payroll_runs(month, created_by) VALUES (?,?) ON CONFLICT (month) DO NOTHING', month, actorId);
+    const run = await db.get('SELECT * FROM payroll_runs WHERE month = ? FOR UPDATE', month);
     if (run?.status === 'finalized') throw conflict('finalized', 'This payroll month is finalized and cannot be changed');
-    if (!run) {
-      const id = await db.insert('INSERT INTO payroll_runs(month, created_by) VALUES (?,?)', month, actorId);
-      run = await db.get('SELECT * FROM payroll_runs WHERE id = ?', id);
-    }
     await db.run('DELETE FROM payslips WHERE run_id = ?', run.id);
-        const { from, to } = T.monthBounds(month);
+    const { from, to } = T.monthBounds(month);
     // Everyone active, plus anyone deactivated during the month (final settlement).
     const users = await db.all(`SELECT * FROM users WHERE role != 'developer' AND (hire_date IS NULL OR hire_date <= ?)
       AND (status = 'active' OR EXISTS (SELECT 1 FROM attendance a WHERE a.user_id = users.id AND a.date BETWEEN ? AND ?))`, to, from, to);

@@ -1,5 +1,10 @@
 // Arabic text for every message the server can return (exact message first, then by error code).
 export const MESSAGES = {
+  'You cannot change your own records; ask a colleague': 'مينفعش تعدّل حاجة تخصك انت، خلّي زميل يعملها',
+  'Write the reason for rejecting': 'اكتب سبب الرفض',
+  'Write the reason for the salary change': 'اكتب سبب تغيير المرتب',
+  'notes: Write the reason for this change': 'اكتب سبب التعديل',
+  'reason: Write the reason': 'اكتب السبب',
   'Employee already has an active advance': 'الموظف عليه سلفة لسه بتتسدد',
   'You already have an advance being repaid': 'عندك سلفة لسه بتتسدد',
   'You have already signed in for this shift': 'أنت سجلت حضورك في الوردية دي بالفعل',
@@ -83,6 +88,9 @@ export const MESSAGES = {
   'The data violates a rule': 'البيانات دي مخالفة للقواعد',
 };
 export const CODES = {
+  reason_required: 'لازم تكتب السبب',
+  already_signed_out: 'أنت سجلت انصرافك من الوردية دي بالفعل',
+  forbidden_function: 'الدالة دي ممنوعة في شاشة الاستعلامات',
   insufficient_balance: 'الرصيد مش كفاية',
   invalid_amount: 'المبلغ غير مسموح',
   invalid_installments: 'عدد الأقساط غير مسموح',

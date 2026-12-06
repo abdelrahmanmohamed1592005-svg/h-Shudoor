@@ -22,8 +22,7 @@ let readyP = null;
 function ensureReady() {
   if (!readyP) {
     readyP = (async () => {
-      const t = await db.get("SELECT to_regclass('public.rate_limits') AS t");
-      if (!t.t) await db.migrate();
+      if (!(await db.schemaIsCurrent())) await db.migrate();
       await bootstrap();
     })().catch((e) => { readyP = null; throw e; });
   }
@@ -70,7 +69,11 @@ function createApp() {
     res.json({ ok: true, result: await jobs.runAll() });
   });
   // Serverless safety net: if no cron ran for 10 minutes, the next request runs the jobs once.
-  if (config.isVercel) api.use(async (_req, _res, next) => { try { await jobs.runIfDue(10); } catch (e) { console.error('jobs', e.message); } next(); });
+  // The user's request does not wait: Vercel keeps the function alive until the jobs finish (waitUntil).
+  if (config.isVercel) {
+    const { waitUntil } = require('@vercel/functions');
+    api.use((_req, _res, next) => { waitUntil(jobs.runIfDue(10).catch((e) => console.error('jobs', e.message))); next(); });
+  }
   api.use(rateLimit({ windowMs: 60e3, limit: config.isTest ? 10000 : 300, standardHeaders: 'draft-7', legacyHeaders: false, store: new PgStore('api') }));
   api.use(loadUser);
   api.use(csrf);

@@ -233,6 +233,9 @@ async function checkOut(user, input, req) {
   const now = new Date();
 
   return await db.tx(async () => {
+    // Lock the row: two sign-outs sent at once must not both succeed (double penalties).
+    const cur = await db.get('SELECT check_out_at FROM attendance WHERE id = ? FOR UPDATE', att.id);
+    if (cur.check_out_at) throw conflict('already_signed_out', 'You already signed out of this shift');
     const ob = await openBreak(att.id);
     if (ob) await db.run('UPDATE breaks SET end_at = ?, minutes = ? WHERE id = ?', now.toISOString(), T.minutesBetween(ob.start_at, now), ob.id);
     const { breakMinutes, worked } = await computeWorked(att, now);

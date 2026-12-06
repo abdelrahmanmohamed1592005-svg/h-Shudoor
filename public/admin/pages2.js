@@ -386,7 +386,16 @@ export async function payItems({ outlet, query }) {
       { name: 'amount', label: `${t('Amount')} (${cur()})`, type: 'number', step: '0.01', min: 0.01, required: true, half: true },
       { name: 'reason', label: t('Reason'), type: 'textarea', required: true },
     ], { user_id: query.user }, async (v) => { v.user_id = Number(v.user_id); const r = await api('/admin/payroll-adjustments', { method: 'POST', body: { ...v, month } }); reload(); return r.status === 'pending' ? t('Sent to HR for approval') : t('Saved'); }),
-    rev: async (el) => { await api(`/admin/payroll-adjustments/${el.dataset.id}/review`, { method: 'POST', body: { decision: el.dataset.d } }); reload(); },
-    del: async (el) => { if (await confirmBox(t('Delete?'), { danger: true })) { await api('/admin/payroll-adjustments/' + el.dataset.id, { method: 'DELETE' }); reload(); } },
+    rev: async (el) => {
+      const rej = el.dataset.d === 'rejected';
+      const note = rej ? await confirmBox(t('Reject this item?'), { danger: true, ok: t('Reject'), input: t('Reason for rejection') }) : await confirmBox(t('Approve this item?'), { ok: t('Approve') });
+      if (!note) return;
+      await api(`/admin/payroll-adjustments/${el.dataset.id}/review`, { method: 'POST', body: { decision: el.dataset.d, note: rej ? note : undefined } }); reload();
+    },
+    del: async (el) => {
+      const reason = await confirmBox(t('Delete this item? The employee will be notified.'), { danger: true, input: t('Reason') });
+      if (!reason) return;
+      await api(`/admin/payroll-adjustments/${el.dataset.id}/delete`, { method: 'POST', body: { reason } }); reload();
+    },
   });
 }

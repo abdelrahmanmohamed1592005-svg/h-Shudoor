@@ -68,7 +68,7 @@ r.get('/employees', validate(z.object({
 });
 
 r.get('/employees/:id', async (req, res) => {
-  const u = await assertCanManage(req.user, id(req.params.id));
+  const u = await assertCanManage(req.user, id(req.params.id), { allowSelf: true });
   delete u.password_hash;
   if (!isHrUp(req.user)) for (const k of ['base_salary', 'allowances', 'national_id', 'bank_name', 'bank_account']) delete u[k]; // need-to-know
   const today = T.localDate(settings.get().timezone);
@@ -93,29 +93,41 @@ r.post('/employees', requireRole('hr'), validate(z.object({ ...userFields, passw
       base_salary, allowances, hire_date, avatar_color, status, password_hash, must_change_password,
       national_id, bank_name, bank_account, contract_type, contract_end_date, emergency_contact)
     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,?,?,?,?,?,?)`, b.emp_code, b.name, b.email, b.phone ?? null, b.role, b.title ?? null, b.department_id ?? null, b.manager_id ?? null, b.default_location_id ?? null, b.base_salary ?? 0, b.allowances ?? 0, b.hire_date ?? null, b.avatar_color ?? randomColor(), b.status ?? 'active', hashPassword(pw), b.national_id ?? null, b.bank_name ?? null, b.bank_account ?? null, b.contract_type ?? 'permanent', b.contract_end_date ?? null, b.emergency_contact ?? null);
-  await audit(req, 'employee.create', 'user', newId, { role: b.role });
+  for (const f of ['base_salary', 'allowances']) if (b[f]) await db.run('INSERT INTO salary_changes(user_id, field, old_value, new_value, reason, changed_by) VALUES (?,?,?,?,?,?)', newId, f, null, b[f], 'Starting pay', req.user.id);
+  await audit(req, 'employee.create', 'user', newId, { role: b.role, base_salary: b.base_salary ?? 0, allowances: b.allowances ?? 0 });
   res.status(201).json({ ok: true, id: newId, temporary_password: pw });
 });
 
-r.patch('/employees/:id', requireRole('hr'), validate(z.object(userFields).partial()), async (req, res) => {
-  const u = await assertCanManage(req.user, id(req.params.id));
-  const b = req.body;
+r.patch('/employees/:id', requireRole('hr'), validate(z.object({ ...userFields, pay_reason: z.string().trim().max(300).optional() }).partial()), async (req, res) => {
+  const u = await assertCanManage(req.user, id(req.params.id), { allowSelf: true });
+  const { pay_reason: payReason, ...b } = req.body;
   if (b.role && b.role !== u.role) assertRoleGrant(req.user, b.role);
   if (b.manager_id === u.id) throw bad('invalid_manager', 'An employee cannot manage themselves');
-  if (u.id === req.user.id && (b.role || b.status || b.base_salary !== undefined || b.allowances !== undefined)) {
+  // Only real changes count (the edit form sends every field, changed or not).
+  const payChanges = ['base_salary', 'allowances'].filter(f => b[f] !== undefined && Number(b[f]) !== Number(u[f]));
+  if (u.id === req.user.id && ((b.role && b.role !== u.role) || (b.status && b.status !== u.status) || payChanges.length)) {
     throw forbidden('You cannot change your own role, status or pay');
   }
+  // Money trail: a pay change must say why; it is kept in the salary history and the employee is told.
+  if (payChanges.length && !(payReason?.length >= 3)) throw bad('reason_required', 'Write the reason for the salary change');
+  for (const f of ['base_salary', 'allowances']) if (!payChanges.includes(f)) delete b[f];
   const cols = Object.keys(b);
   if (!cols.length) return res.json({ ok: true });
-  await db.run(`UPDATE users SET ${cols.map(c => `${c} = ?`).join(', ')} WHERE id = ?`, ...cols.map(c => b[c] ?? null), u.id);
+  await db.tx(async () => {
+    await db.run(`UPDATE users SET ${cols.map(c => `${c} = ?`).join(', ')} WHERE id = ?`, ...cols.map(c => b[c] ?? null), u.id);
+    for (const f of payChanges) {
+      await db.run('INSERT INTO salary_changes(user_id, field, old_value, new_value, reason, changed_by) VALUES (?,?,?,?,?,?)', u.id, f, u[f], b[f], payReason, req.user.id);
+    }
+  });
+  if (payChanges.length) await notify(u.id, 'Your salary was updated', payReason, '/app/#/payroll');
   if (b.status === 'inactive') await db.run('UPDATE sessions SET revoked = 1 WHERE user_id = ?', u.id);
   const before = Object.fromEntries(cols.map(c => [c, u[c]]));
-  await audit(req, 'employee.update', 'user', u.id, { fields: cols, before, after: b });
+  await audit(req, 'employee.update', 'user', u.id, { fields: cols, before, after: b, ...(payChanges.length ? { pay_reason: payReason } : {}) });
   res.json({ ok: true });
 });
 
 r.post('/employees/:id/reset-password', requireRole('hr'), async (req, res) => {
-  const u = await assertCanManage(req.user, id(req.params.id));
+  const u = await assertCanManage(req.user, id(req.params.id), { allowSelf: true });
   const pw = crypto.randomBytes(8).toString('base64url') + '9x';
   await db.run('UPDATE users SET password_hash = ?, must_change_password = 1, failed_logins = 0, locked_until = NULL WHERE id = ?', hashPassword(pw), u.id);
   await db.run('UPDATE sessions SET revoked = 1 WHERE user_id = ?', u.id);
@@ -124,14 +136,14 @@ r.post('/employees/:id/reset-password', requireRole('hr'), async (req, res) => {
 });
 
 r.post('/employees/:id/unlock', requireRole('hr'), async (req, res) => {
-  const u = await assertCanManage(req.user, id(req.params.id));
+  const u = await assertCanManage(req.user, id(req.params.id), { allowSelf: true });
   await db.run('UPDATE users SET failed_logins = 0, locked_until = NULL WHERE id = ?', u.id);
   await audit(req, 'employee.unlock', 'user', u.id);
   res.json({ ok: true });
 });
 
 r.post('/employees/:id/revoke-sessions', requireRole('hr'), async (req, res) => {
-  const u = await assertCanManage(req.user, id(req.params.id));
+  const u = await assertCanManage(req.user, id(req.params.id), { allowSelf: true });
   const n = (await db.run('UPDATE sessions SET revoked = 1 WHERE user_id = ?', u.id)).changes;
   await audit(req, 'employee.revoke_sessions', 'user', u.id, { n });
   res.json({ ok: true, revoked: n });
@@ -151,14 +163,27 @@ r.post('/employees/:id/devices/:did', requireRole('hr'), validate(z.object({ sta
 
 r.put('/employees/:id/balances', requireRole('hr'), validate(z.object({
   leave_type_id: z.number().int().positive(), period_key: z.string().regex(/^\d{4}(-\d{2})?$/),
-  entitled: z.number().min(0).max(366), used: z.number().min(0).max(366),
+  entitled: z.number().min(0).max(366), used: z.number().min(0).max(366), reason: z.string().trim().min(3, 'Write the reason').max(300),
 })), async (req, res) => {
   const u = await assertCanManage(req.user, id(req.params.id));
   const b = req.body;
+  const before = await db.get('SELECT entitled, used FROM leave_balances WHERE user_id = ? AND leave_type_id = ? AND period_key = ?', u.id, b.leave_type_id, b.period_key);
   await db.run(`INSERT INTO leave_balances(user_id, leave_type_id, period_key, entitled, used) VALUES (?,?,?,?,?)
     ON CONFLICT(user_id, leave_type_id, period_key) DO UPDATE SET entitled = excluded.entitled, used = excluded.used`, u.id, b.leave_type_id, b.period_key, b.entitled, b.used);
-  await audit(req, 'balance.set', 'user', u.id, b);
+  await audit(req, 'balance.set', 'user', u.id, { ...b, before });
+  await notify(u.id, 'Your leave balance was updated', b.reason, '/app/#/dashboard');
   res.json({ ok: true });
+});
+
+/** Money trail of one employee (HR+): salary history, and every action anyone took on them (who, what, why, when). */
+r.get('/employees/:id/activity', requireRole('hr'), async (req, res) => {
+  const u = await assertCanManage(req.user, id(req.params.id), { allowSelf: true });
+  res.json({
+    salary: await db.all(`SELECT s.*, c.name AS changed_by_name FROM salary_changes s LEFT JOIN users c ON c.id = s.changed_by
+      WHERE s.user_id = ? ORDER BY s.id DESC LIMIT 200`, u.id),
+    actions: await db.all(`SELECT l.id, l.action, l.entity, l.entity_id, l.meta, l.created_at, a.name AS actor FROM audit_logs l
+      LEFT JOIN users a ON a.id = l.actor_id WHERE l.target_user_id = ? ORDER BY l.id DESC LIMIT 300`, u.id),
+  });
 });
 
 // ----- Departments -----

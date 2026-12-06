@@ -62,8 +62,10 @@ r.get('/history', validate(monthQ, 'query'), async (req, res) => {
 
 r.get('/penalties', validate(monthQ, 'query'), async (req, res) => {
   const { from, to } = T.monthBounds(req.q.month || curMonth());
-  res.json({ items: await db.all(`SELECT id, date, rule, reason, days, status, waive_reason, created_at FROM penalties
-    WHERE user_id = ? AND date BETWEEN ? AND ? ORDER BY date DESC, id DESC`, req.user.id, from, to) });
+  // The employee sees who recorded or waived each penalty (system = automatic rule).
+  res.json({ items: await db.all(`SELECT p.id, p.date, p.rule, p.reason, p.days, p.status, p.waive_reason, p.created_at, c.name AS created_by_name, w.name AS waived_by_name
+    FROM penalties p LEFT JOIN users c ON c.id = p.created_by LEFT JOIN users w ON w.id = p.waived_by
+    WHERE p.user_id = ? AND p.date BETWEEN ? AND ? ORDER BY p.date DESC, p.id DESC`, req.user.id, from, to) });
 });
 
 r.get('/visits', validate(monthQ, 'query'), async (req, res) => {
@@ -74,8 +76,9 @@ r.get('/visits', validate(monthQ, 'query'), async (req, res) => {
 
 /** Approved bonuses & deductions (payroll adjustments) visible to the employee; pending/rejected proposals stay internal. */
 r.get('/pay-adjustments', async (req, res) => {
-  res.json({ items: await db.all(`SELECT id, month, kind, amount, reason, created_at FROM payroll_adjustments
-    WHERE user_id = ? AND status = 'approved' ORDER BY month DESC, id DESC LIMIT 200`, req.user.id) });
+  res.json({ items: await db.all(`SELECT a.id, a.month, a.kind, a.amount, a.reason, a.created_at, c.name AS created_by_name, ap.name AS approved_by_name
+    FROM payroll_adjustments a LEFT JOIN users c ON c.id = a.created_by LEFT JOIN users ap ON ap.id = a.approved_by
+    WHERE a.user_id = ? AND a.status = 'approved' ORDER BY a.month DESC, a.id DESC LIMIT 200`, req.user.id) });
 });
 
 r.get('/breaks', validate(monthQ, 'query'), async (req, res) => {

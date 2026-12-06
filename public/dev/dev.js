@@ -71,7 +71,25 @@ async function backups({ outlet }) {
   mount(outlet, html`<h1>Backups</h1><p class="muted small">Supabase takes automatic daily database backups (Dashboard → Database → Backups).
     Below you can download an extra JSON export of every table (password and token hashes are never included). Selfies and receipts stay in Supabase Storage.</p>
     <button class="btn primary mb" data-action="dl">${icon('download', 16)} Download JSON export</button>`);
-  onAction(outlet, { dl: () => download('/api/dev/export') });
+  onAction(outlet, { dl: async (el) => {
+    el.disabled = true;
+    try {
+      const meta = await api('/dev/export');
+      const out = { exported_at: meta.exported_at, version: meta.version, tables: {} };
+      for (const t of meta.tables) {
+        out.tables[t] = [];
+        for (let offset = 0; offset !== null;) {
+          el.textContent = `Exporting ${t}…`;
+          const page = await api(`/dev/export/${encodeURIComponent(t)}?offset=${offset}`);
+          out.tables[t].push(...page.rows); offset = page.next;
+        }
+      }
+      const url = URL.createObjectURL(new Blob([JSON.stringify(out)], { type: 'application/json' }));
+      const a = document.createElement('a'); a.href = url; a.download = `hudoor-export-${meta.exported_at.slice(0, 10)}.json`; document.body.append(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 10_000);
+      toast('Export downloaded', 'ok');
+    } finally { window.reload(); }
+  } });
 }
 async function settingsJson({ outlet }) {
   const d = await api('/dev/settings');

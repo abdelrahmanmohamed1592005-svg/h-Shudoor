@@ -104,3 +104,6 @@ body { background: #f4f6f9; }
 }
 .alert-line { display: flex; gap: 10px; align-items: center; padding: 8px 0; color: inherit; border-bottom: 1px dashed var(--line); font-size: 14px; }
 .alerts { border-inline-start: 4px solid var(--warn); }
+
+.scroll-y { overflow-y: auto; }
+.maxh-l { max-height: 420px; }

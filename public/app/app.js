@@ -296,7 +296,7 @@ async function pageAdjustments({ outlet, query }) {
     const items = d.items.filter(x => x.kind === tab);
     const plus = tab === 'bonus'; const c = plus ? '#1fb36b' : '#e5484d';
     body = html`<div class="list">${items.length ? items.map(a => html`<article class="card row gap">
-        <div class="grow"><b>${a.reason}</b><div class="tiny muted">${fmtDate(a.month + '-15', { month: 'long', year: 'numeric' })}</div></div>
+        <div class="grow"><b>${a.reason}</b><div class="tiny muted">${fmtDate(a.month + '-15', { month: 'long', year: 'numeric' })}${a.created_by_name ? ` · ${t('Added by {n}', { n: a.created_by_name })}` : ''}${a.approved_by_name && a.approved_by_name !== a.created_by_name ? ` · ${t('Approved by {n}', { n: a.approved_by_name })}` : ''}</div></div>
         <b style="color:${c}" class="nowrap">${plus ? '+' : '−'}${fmtMoney(a.amount, COMPANY.currency)}</b></article>`)
       : html`<div class="empty">${icon(plus ? 'star' : 'money', 48)}<div>${t('No Data Available')}</div></div>`}</div>`;
   }
@@ -466,7 +466,8 @@ function pagePenalties({ outlet, query }) {
     <div class="row between"><b class="pen-days">${fmtNum(p.days)} <small>${t('day(s)')}</small></b>
       ${p.status === 'waived' ? html`<span class="badge waived">${t('Waived')}</span>` : html`<span class="badge salary">${t('From Salary')}</span>`}</div>
     <div class="row between mt-s"><span class="small">${p.reason}</span><span class="tiny muted nowrap">${fmtDate(p.date)}</span></div>
-    ${p.waive_reason ? html`<div class="tiny muted">${p.waive_reason}</div>` : ''}</article>`),
+    <div class="tiny muted">${p.created_by_name ? t('Added by {n}', { n: p.created_by_name }) : t('Automatic (attendance rules)')}</div>
+    ${p.waive_reason ? html`<div class="tiny muted">${p.waived_by_name ? t('Waived by {n}', { n: p.waived_by_name }) + ': ' : ''}${p.waive_reason}</div>` : ''}</article>`),
   { pre: segTabs(tab, [['all', 'All'], ['applied', 'Applied']]), filter: (x) => tab === 'applied' ? x.filter(p => p.status === 'active') : x });
 }
 

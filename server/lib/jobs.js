@@ -12,21 +12,26 @@ async function closeForgotten(now = new Date()) {
   const rows = await db.all(`SELECT a.*, sh.start_time, sh.end_time FROM attendance a
     JOIN schedules sc ON sc.id = a.schedule_id JOIN shifts sh ON sh.id = sc.shift_id
     WHERE a.check_in_at IS NOT NULL AND a.check_out_at IS NULL`);
-  let closed = 0;
+  let closed = 0; let errors = 0;
   for (const a of rows) {
     const { end } = T.shiftWindow(s.timezone, a.date, a);
     if (now - end < s.attendance.auto_checkout_after_hours * 3600e3) continue;
-    await db.tx(async () => {
+    let done = false;
+    try { done = await db.tx(async () => {
+      // The employee may have signed out meanwhile: re-check under a row lock.
+      const cur = await db.get('SELECT check_out_at FROM attendance WHERE id = ? FOR UPDATE', a.id);
+      if (cur.check_out_at) return false;
       const endIso = end.toISOString();
       await db.run('UPDATE breaks SET end_at = ?, minutes = GREATEST(0, FLOOR(EXTRACT(EPOCH FROM (?::timestamptz - start_at::timestamptz)) / 60)::int) WHERE attendance_id = ? AND end_at IS NULL', endIso, endIso, a.id);
       const br = (await db.get('SELECT COALESCE(SUM(minutes),0) m FROM breaks WHERE attendance_id = ?', a.id)).m;
       const flags = [...new Set([...JSON.parse(a.flags), 'auto_checkout'])];
       await db.run('UPDATE attendance SET check_out_at = ?, break_minutes = ?, worked_minutes = ?, flags = ? WHERE id = ?', endIso, br, Math.max(0, T.minutesBetween(a.check_in_at, endIso) - br), JSON.stringify(flags), a.id);
       await notify(a.user_id, 'You forgot to sign out', `Your shift on ${a.date} was closed automatically. Submit an adjustment if needed.`, '/app/#/requests/new?type=adjustment');
-    });
-    closed++;
+      return true;
+    }); } catch (e) { console.error('close_forgotten row', a.id, e.message); errors++; }
+    if (done) closed++;
   }
-  return closed;
+  return errors ? { closed, errors } : closed;
 }
 
 async function markAbsences(now = new Date(), lookbackDays = 7) {
@@ -41,7 +46,7 @@ async function markAbsences(now = new Date(), lookbackDays = 7) {
   for (const r of rows) {
     const { end } = T.shiftWindow(s.timezone, r.date, r);
     if (end > now || await require('./locks').isLocked(r.date.slice(0, 7))) continue;
-    await db.tx(async () => {
+    try { await db.tx(async () => {
       let status = 'absent';
       if (await isHoliday(r.date)) status = 'holiday';
       else if (await coveringRequest(r.user_id, r.date, 'leave')) status = 'leave';
@@ -51,7 +56,7 @@ async function markAbsences(now = new Date(), lookbackDays = 7) {
         await notify(r.user_id, 'Marked absent', `No sign-in was recorded for your shift on ${r.date}.`, '/app/#/history');
       }
       out[status]++;
-    });
+    }); } catch (e) { console.error('mark_absences row', r.id, e.message); out.errors = (out.errors || 0) + 1; }
   }
   return out;
 }
@@ -71,11 +76,19 @@ async function run(name) {
   const started = T.nowIso();
   const id = await db.insert('INSERT INTO job_runs(job, started_at) VALUES (?,?)', name, started);
   try {
-    // One runner at a time across all server instances (serverless-safe).
-    const result = await db.tx(async () => {
-      const { ok } = await db.get('SELECT pg_try_advisory_xact_lock(hashtext(?)) AS ok', 'hudoor_job_' + name);
-      return ok ? JOBS[name]() : { skipped: 'already running' };
-    });
+    // One runner at a time across all server instances (serverless-safe). The lock lives on its
+    // own connection; the job itself commits row by row, so one bad row never undoes the rest.
+    // (Transaction-scoped lock: Supabase's pooler on port 6543 does not keep session locks.)
+    const lockClient = await db.pool.connect();
+    let result;
+    try {
+      await lockClient.query('BEGIN');
+      const { rows: [{ ok }] } = await lockClient.query('SELECT pg_try_advisory_xact_lock(hashtext($1)) AS ok', ['hudoor_job_' + name]);
+      result = ok ? await JOBS[name]() : { skipped: 'already running' };
+    } finally {
+      await lockClient.query('COMMIT').catch(() => {});
+      lockClient.release();
+    }
     await db.run('UPDATE job_runs SET finished_at = ?, ok = 1, result = ? WHERE id = ?', T.nowIso(), JSON.stringify(result), id);
     return result;
   } catch (e) {

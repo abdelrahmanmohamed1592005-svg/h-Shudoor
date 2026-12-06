@@ -306,11 +306,17 @@ async function employeeForm(u, lk) {
     { name: 'contract_end_date', label: t('Contract end date'), type: 'date', half: true, optional: true },
     { name: 'national_id', label: t('National ID'), half: true, dir: 'ltr', optional: true }, { name: 'emergency_contact', label: t('Emergency contact'), half: true, optional: true },
     { name: 'bank_name', label: t('Bank'), half: true, optional: true }, { name: 'bank_account', label: t('Account / IBAN'), half: true, dir: 'ltr', optional: true },
-    ...(u ? [{ name: 'status', label: t('Status'), type: 'select', options: [['active', t('Active')], ['inactive', t('Inactive')]], half: true }]
+    ...(u ? [{ name: 'status', label: t('Status'), type: 'select', options: [['active', t('Active')], ['inactive', t('Inactive')]], half: true },
+        { name: 'pay_reason', label: t('Reason for salary change (required if you change the salary or allowances)'), type: 'textarea', optional: true }]
       : [{ name: 'password', label: t('Initial password (leave empty to generate)'), type: 'text', half: true, optional: true, dir: 'ltr' }]),
   ], u || { role: 'employee', base_salary: 0, allowances: 0 }, async (v) => {
     for (const k of ['phone', 'title', 'hire_date', 'contract_end_date', 'national_id', 'bank_name', 'bank_account', 'emergency_contact']) if (v[k] === '' || v[k] === undefined) v[k] = null;
-    if (u) { await api('/admin/employees/' + u.id, { method: 'PATCH', body: v }); reload(); return t('Saved'); }
+    if (u) {
+      if (!v.pay_reason) delete v.pay_reason;
+      const payChanged = ['base_salary', 'allowances'].some(k => v[k] !== undefined && Number(v[k]) !== Number(u[k]));
+      if (payChanged && !(v.pay_reason?.trim().length >= 3)) { toast(t('Write the reason for the salary change'), 'error'); return false; }
+      await api('/admin/employees/' + u.id, { method: 'PATCH', body: v }); reload(); return t('Saved');
+    }
     if (!v.password) delete v.password;
     const r = await api('/admin/employees', { method: 'POST', body: v });
     showPassword(v.email, r.temporary_password); go('/employees/' + r.id); return false;
@@ -323,7 +329,8 @@ function showPassword(who, pw) {
 }
 
 export async function employee({ outlet, params }) {
-  const [d, lk] = await Promise.all([api('/admin/employees/' + Number(params.id)), lookups('departments', 'locations', 'leaveTypes')]);
+  const [d, lk, act] = await Promise.all([api('/admin/employees/' + Number(params.id)), lookups('departments', 'locations', 'leaveTypes'),
+    can('hr') ? api(`/admin/employees/${Number(params.id)}/activity`) : null]);
   const u = d.user;
   mount(outlet, html`<a href="#/employees" class="back-link">${icon('arrowL', 16, 'flip-rtl')} ${t('Employees')}</a>
     <div class="emp-head card"><div class="row gap">${avatar(u, 'lg')}<div><h2>${u.name}</h2><div class="muted">${u.title || ''} · ${u.emp_code}</div>
@@ -355,6 +362,19 @@ export async function employee({ outlet, params }) {
           .filter(x => x[1]).map(([l, v]) => html`<div class="row between line"><span class="muted">${t(l)}</span><b>${v}</b></div>`)}</section>
       <section class="card"><h3 class="mb">${t('Active sessions')}</h3>${d.sessions.length ? d.sessions.map(s => html`<div class="line"><div class="small ellipsis">${s.user_agent}</div><div class="tiny muted">${s.ip} · ${relTime(s.last_seen_at)}</div></div>`) : html`<div class="muted small">—</div>`}</section>
     </div>
+    ${act ? html`<div class="grid-2 mt">
+      <section class="card"><h3 class="mb">${t('Salary history')}</h3>${act.salary.length ? act.salary.map(c => html`<div class="line">
+          <div class="row between"><b>${t(c.field === 'base_salary' ? 'Basic salary' : 'Allowances')}: ${c.old_value == null ? '' : html`<span class="muted">${fmtMoney(c.old_value, cur())} → </span>`}${fmtMoney(c.new_value, cur())}</b>
+            <span class="tiny muted nowrap">${fmtDateTime(c.created_at)}</span></div>
+          <div class="small">${c.reason}</div><div class="tiny muted">${t('By')} ${c.changed_by_name || '—'}</div></div>`)
+        : html`<div class="muted small">—</div>`}</section>
+      <section class="card"><h3 class="mb">${t('Who did what on this employee')}</h3><div class="scroll-y maxh-l">${act.actions.length ? act.actions.map(l => {
+          const m = JSON.parse(l.meta || '{}'); const why = m.reason || m.note || m.pay_reason || m.delete_reason || '';
+          const amt = m.amount ?? m.principal;
+          return html`<div class="line"><div class="row between"><b>${t('act.' + l.action) === 'act.' + l.action ? l.action : t('act.' + l.action)}</b><span class="tiny muted nowrap">${fmtDateTime(l.created_at)}</span></div>
+            <div class="tiny muted">${t('By')} ${l.actor || t('System')}${amt != null ? html` · <b>${fmtMoney(amt, cur())}</b>` : ''}${m.days != null ? ` · ${fmtNum(m.days)} ${t('day(s)')}` : ''}</div>
+            ${why ? html`<div class="small">${why}</div>` : ''}</div>`;
+        }) : html`<div class="muted small">—</div>`}</div></section></div>` : ''}
     <section class="card mt"><h3 class="mb">${t('Recent attendance')}</h3>${table([
       { label: t('Date'), render: (a) => fmtDate(a.date) }, { label: t('Status'), render: (a) => badge(a.status) },
       { label: t('In'), render: (a) => fmtTime(a.check_in_at) }, { label: t('Out'), render: (a) => fmtTime(a.check_out_at) },
@@ -369,7 +389,8 @@ export async function employee({ outlet, params }) {
     dev: async (el) => { if (el.dataset.s === 'deleted' && !(await confirmBox(t('Delete this device?'), { danger: true }))) return; await api(`/admin/employees/${u.id}/devices/${el.dataset.id}`, { method: 'POST', body: { status: el.dataset.s } }); reload(); },
     bal: (el) => formModal(t('Edit balance'), [
       { name: 'entitled', label: t('Entitled'), type: 'number', step: '0.25', min: 0, half: true, required: true },
-      { name: 'used', label: t('Used'), type: 'number', step: '0.25', min: 0, half: true, required: true }],
+      { name: 'used', label: t('Used'), type: 'number', step: '0.25', min: 0, half: true, required: true },
+      { name: 'reason', label: t('Reason'), type: 'textarea', required: true }],
       { entitled: el.dataset.e, used: el.dataset.u }, async (v) => {
         await api(`/admin/employees/${u.id}/balances`, { method: 'PUT', body: { leave_type_id: +el.dataset.lt, period_key: el.dataset.pk, ...v } }); reload(); return t('Saved');
       }),

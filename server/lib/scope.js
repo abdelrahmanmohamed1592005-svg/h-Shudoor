@@ -14,11 +14,16 @@ function teamFilter(user, alias = 'u') {
   };
 }
 
-/** Throws unless the current user may manage the given employee. Returns the employee row. */
-async function assertCanManage(user, userId) {
+/**
+ * Throws unless the current user may manage the given employee. Returns the employee row.
+ * Nobody acts on their own records (penalties, attendance, balances, advances, devices…):
+ * another person must do it, so every change has a second pair of eyes. `allowSelf` is only for reading.
+ */
+async function assertCanManage(user, userId, { allowSelf = false } = {}) {
   const target = await db.get('SELECT * FROM users WHERE id = ?', userId);
   if (!target) throw notFound('Employee not found');
   if (isHrUp(user)) {
+    if (target.id === user.id && !allowSelf) throw forbidden('You cannot change your own records; ask a colleague');
     // Only developers may touch developer accounts; admins can't be edited by HR.
     if (target.role === 'developer' && user.role !== 'developer') throw forbidden();
     if (target.role === 'admin' && RANK[user.role] < RANK.admin) throw forbidden();

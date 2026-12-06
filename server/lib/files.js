@@ -34,8 +34,10 @@ async function saveDataUrl(ownerId, kind, dataUrl, { allowed, maxBytes, minBytes
   const id = uuid();
   const now = new Date();
   const rel = path.posix.join(kind, String(now.getUTCFullYear()), String(now.getUTCMonth() + 1).padStart(2, '0'), `${id}.${EXT[mime]}`);
-  await storage.put(rel, buf, mime);
+  // Record first (the unique index rejects a reused selfie), then upload; undo the record if the upload fails.
   await db.run('INSERT INTO files(id, owner_id, kind, rel_path, mime, size, sha256) VALUES (?,?,?,?,?,?,?)', id, ownerId, kind, rel, mime, buf.length, sha);
+  try { await storage.put(rel, buf, mime); }
+  catch (e) { await db.run('DELETE FROM files WHERE id = ?', id).catch(() => {}); throw e; }
   return { id, sha256: sha };
 }
 

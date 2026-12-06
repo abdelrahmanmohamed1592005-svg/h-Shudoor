@@ -80,18 +80,22 @@ r.post('/settings/reset/:key', async (req, res) => {
 /**
  * Data export (JSON, every table). Supabase already takes automatic daily backups;
  * this is an extra copy you control. Secret columns (*_hash) are never exported.
+ * Served in pages (Vercel caps a response at 4.5 MB); the browser joins them into one file.
  */
+const EXPORT_SKIP = ['rate_limits', 'checkin_challenges', 'sessions'];
+const exportTables = async () => (await db.all('SELECT tablename FROM pg_tables WHERE schemaname = \'public\' ORDER BY tablename'))
+  .map(t => t.tablename).filter(t => !EXPORT_SKIP.includes(t));
 r.get('/export', async (req, res) => {
-  const tables = (await db.all("SELECT tablename FROM pg_tables WHERE schemaname = 'public' AND tablename NOT IN ('rate_limits','checkin_challenges','sessions') ORDER BY tablename")).map(t => t.tablename);
-  const out = { exported_at: new Date().toISOString(), version: require('../../package.json').version, tables: {} };
-  for (const t of tables) {
-    const rows = await db.all(`SELECT * FROM "${t.replace(/"/g, '')}" ORDER BY 1`);
-    for (const row of rows) for (const k of Object.keys(row)) if (/_hash$/i.test(k)) delete row[k];
-    out.tables[t] = rows;
-  }
+  const tables = await exportTables();
   await audit(req, 'dev.export', 'database', null, { tables: tables.length });
-  res.set('Content-Disposition', `attachment; filename="hudoor-export-${new Date().toISOString().slice(0, 10)}.json"`);
-  res.json(out);
+  res.json({ exported_at: new Date().toISOString(), version: require('../../package.json').version, tables });
+});
+r.get('/export/:table', validate(z.object({ offset: z.coerce.number().int().min(0).default(0) }), 'query'), async (req, res) => {
+  if (!(await exportTables()).includes(req.params.table)) throw notFound();
+  const PAGE = 2000;
+  const rows = await db.all(`SELECT * FROM "${req.params.table}" ORDER BY 1 LIMIT ${PAGE + 1} OFFSET ?`, req.q.offset);
+  for (const row of rows) for (const k of Object.keys(row)) if (/_hash$/i.test(k)) delete row[k];
+  res.json({ rows: rows.slice(0, PAGE), next: rows.length > PAGE ? req.q.offset + PAGE : null });
 });
 
 r.post('/maintenance/vacuum', async (req, res) => {
@@ -105,6 +109,8 @@ r.post('/sql', validate(z.object({ sql: z.string().trim().min(6).max(5000) })), 
   const { bad } = require('../lib/errors');
   if (/password_hash|token_hash|nonce_hash|device_hash/i.test(req.body.sql)) throw bad('sensitive', 'Secret columns cannot be queried');
   if (!/^\s*(select|with|explain)\b/i.test(req.body.sql) || /;\s*\S/.test(req.body.sql)) throw bad('read_only', 'Only read-only SELECT statements are allowed');
+  // Functions that change the session role or run SQL from a string would escape the restricted role.
+  if (/set_config|_to_xml|ts_stat|dblink|pg_read|lo_|u&/i.test(req.body.sql)) throw bad('forbidden_function', 'This function is not allowed in the console');
   const t0 = process.hrtime.bigint();
   let result;
   try {

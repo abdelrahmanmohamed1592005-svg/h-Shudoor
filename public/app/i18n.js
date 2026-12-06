@@ -35,7 +35,7 @@ export default {
     'Signed out successfully': 'تم تسجيل الانصراف بنجاح', 'Retry': 'إعادة المحاولة', 'Step {n} of {m}': 'خطوة {n} من {m}',
     'Location': 'الموقع', 'Selfie': 'سيلفي', 'Confirm & submit': 'تأكيد وإرسال', 'Waiting for better GPS accuracy…': 'في انتظار دقة GPS أفضل…',
     'Late {m} min': 'تأخير {m} دقيقة', 'Worked': 'ساعات العمل', 'Break': 'استراحة', 'No records this month': 'لا توجد سجلات هذا الشهر',
-    'Waived': 'ملغى', 'day(s)': 'يوم', 'No assignments': 'لا توجد مهام', 'Due {d}': 'التسليم {d}', 'To do': 'للتنفيذ',
+    'Waived': 'ملغى', 'Added by {n}': 'سجّله {n}', 'Waived by {n}': 'ألغاه {n}', 'Approved by {n}': 'اعتمده {n}', 'Automatic (attendance rules)': 'تلقائي (حسب قواعد الحضور)', 'day(s)': 'يوم', 'No assignments': 'لا توجد مهام', 'Due {d}': 'التسليم {d}', 'To do': 'للتنفيذ',
     'In progress': 'قيد التنفيذ', 'Done': 'منتهية', 'Search': 'بحث', 'Net salary': 'صافي الراتب', 'Basic salary': 'الراتب الأساسي',
     'Allowances': 'البدلات', 'Claims': 'المطالبات', 'Penalty deductions': 'خصم الجزاءات', 'Absence deductions': 'خصم الغياب',
     'Unpaid leave': 'إجازة بدون أجر', 'No payslips yet': 'لا توجد كشوف رواتب بعد', 'Profile': 'الملف الشخصي', 'My devices': 'أجهزتي',
