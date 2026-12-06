@@ -28,6 +28,32 @@ function monthInstantBounds(month, tz) {
   return { start: T.zonedToUtc(tz, from, '00:00').toISOString(), end: T.zonedToUtc(tz, T.addDays(to, 1), '00:00').toISOString() };
 }
 
+/**
+ * Someone who joins or leaves during the month is paid for the days they were employed:
+ * every working day, plus the weekly day(s) off only for weeks they were employed in full.
+ * A week they did not complete has no paid day off. A full month is paid in full as usual.
+ */
+function employedDays(user, month, weekend) {
+  const { from, to } = T.monthBounds(month);
+  const start = user.hire_date && user.hire_date > from ? user.hire_date : from;
+  const leftOn = user.status === 'inactive' && user.contract_end_date ? user.contract_end_date : null;
+  const end = leftOn && leftOn < to ? leftOn : to;
+  if (start === from && end === to) return { full: true, paid: null, from: start, to: end };
+  if (start > end) return { full: false, paid: 0, from: start, to: end };
+  // The week ends on the last day of the weekend (e.g. Fri+Sat off → the week runs Sunday to Saturday).
+  const weekEnd = weekend.find(w => !weekend.includes((w + 1) % 7));
+  let paid = 0;
+  for (const d of T.dateRange(start, end)) {
+    if (!weekend.includes(T.weekday(d))) { paid++; continue; }
+    if (weekEnd === undefined) { paid++; continue; }
+    const blockEnd = T.addDays(d, (weekEnd - T.weekday(d) + 7) % 7);
+    const blockStart = T.addDays(blockEnd, -6);
+    const employedFrom = user.hire_date || '0000-01-01';
+    if (blockStart >= employedFrom && (!leftOn || blockEnd <= leftOn)) paid++;
+  }
+  return { full: false, paid, from: start, to: end };
+}
+
 async function computeFor(user, month) {
   const s = settings.get();
   const cfg = s.payroll;
@@ -56,8 +82,10 @@ async function computeFor(user, month) {
   const bonuses = adj.filter(a => a.kind === 'bonus').reduce((x, a) => x + a.amount, 0);
   const otherDed = adj.filter(a => a.kind === 'deduction').reduce((x, a) => x + a.amount, 0);
 
+  const emp = employedDays(user, month, s.attendance.weekend_days || []);
+  const share = emp.full ? 1 : Math.min(1, emp.paid / cfg.days_per_month);
   const slip = {
-    base: r2(user.base_salary), allowances: r2(user.allowances), bonuses: r2(bonuses), claims: r2(claims),
+    base: r2(user.base_salary * share), allowances: r2(user.allowances * share), bonuses: r2(bonuses), claims: r2(claims),
     overtime: r2(otHours * hourRate * cfg.overtime_multiplier),
     penalty_deduction: r2(penaltyDays * dayRate),
     absence_deduction: cfg.deduct_absent_day ? r2(absentDays * dayRate) : 0,
@@ -89,7 +117,7 @@ async function computeFor(user, month) {
   slip.net = r2(Math.max(0, before - slip.loan_deduction));
   slip.details = {
     penalty_days: r2(penaltyDays), absent_days: absentDays, unpaid_leave_days: unpaidDays, overtime_hours: otHours,
-    worked_hours: r2(worked / 60), day_rate: r2(dayRate), hour_rate: r2(hourRate), insurable: r2(insurable), taxable: r2(Math.max(0, taxable)),
+    worked_hours: r2(worked / 60), part_month: emp.full ? null : { from: emp.from, to: emp.to, paid_days: emp.paid }, day_rate: r2(dayRate), hour_rate: r2(hourRate), insurable: r2(insurable), taxable: r2(Math.max(0, taxable)),
     adjustments: adj, loans, shortfall: before < 0 ? r2(-before) : 0,
   };
   return slip;
@@ -143,4 +171,4 @@ async function finalize(runId, actorId) {
   });
 }
 
-module.exports = { computeFor, generate, finalize, monthlyIncomeTax, COLS };
+module.exports = { employedDays, computeFor, generate, finalize, monthlyIncomeTax, COLS };

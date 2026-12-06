@@ -744,11 +744,22 @@ test('a shift must have a work place, and nobody signs in from anywhere', async 
   assert.equal(r.body.error, 'no_location', JSON.stringify(r.body));
 });
 
-test('unused leave is paid in a settlement only when the last month is complete', async () => {
+test('joining or leaving mid-month: paid working days, and the weekly day off only for complete weeks; no leave payout', async () => {
+  const { employedDays } = require('../server/lib/payroll');
+  const wk = [5, 6]; // Friday + Saturday off → the week runs Sunday to Saturday
+  // November 2027: Mon 1 … Tue 30. Leaves on Wed 17 (status inactive).
+  let e = employedDays({ status: 'inactive', contract_end_date: '2027-11-17' }, '2027-11', wk);
+  // Working days 1–17 (Sun–Thu): 13. Weekends inside complete weeks: Fri 5/Sat 6 (week Oct 31–Nov 6), 12/13 → 4. Week 14–20 is incomplete → 0.
+  assert.equal(e.paid, 17);
+  // Leaves on Sat 13, end of a complete week → its weekend counts
+  e = employedDays({ status: 'inactive', contract_end_date: '2027-11-13' }, '2027-11', wk);
+  assert.equal(e.paid, 13);
+  // Joins on Wed 3: week Oct 31–Nov 6 is incomplete, so Fri 5/Sat 6 are not paid
+  e = employedDays({ status: 'active', hire_date: '2027-11-03' }, '2027-11', wk);
+  assert.equal(e.paid, 28 - 2);
+  assert.equal(employedDays({ status: 'active', hire_date: '2020-01-01' }, '2027-11', wk).full, true);
+  // The settlement itself pays no leave balance
   const hr = await login('hr@hudoor.local');
-  const id = await uid('nour@hudoor.local');
-  const mid = (await hr.get(`/admin/employees/${id}/settlement?last_day=2027-11-15`)).body;
-  assert.equal(mid.full_month, false); assert.equal(mid.leave_days, 0); assert.equal(mid.leave_amount, 0);
-  const end = (await hr.get(`/admin/employees/${id}/settlement?last_day=2027-11-30`)).body;
-  assert.equal(end.full_month, true); assert.ok(end.leave_days > 0, JSON.stringify(end));
+  const p = (await hr.get(`/admin/employees/${await uid('nour@hudoor.local')}/settlement?last_day=2027-11-30`)).body;
+  assert.equal(p.leave_days, 0); assert.equal(p.leave_amount, 0);
 });

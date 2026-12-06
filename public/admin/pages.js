@@ -448,10 +448,8 @@ export async function employee({ outlet, params }) {
         try {
           const p = await api(`/admin/employees/${u.id}/settlement`, { query: { last_day: f.last_day.value, other_amount: f.other_amount.value || 0 } });
           const line = (l, v, neg) => html`<div class="row between line"><span>${l}</span><b class="${neg ? 'bad' : ''}">${neg ? '- ' : ''}${fmtMoney(v, cur())}</b></div>`;
-          mount($('#prev', m.el), html`${line(`${t('Unused leave')} (${p.leave_days} ${t('days')} x ${fmtMoney(p.day_rate, cur())})`, p.leave_amount)}
-            ${p.full_month ? '' : html`<p class="tiny muted">${t('No leave balance is paid: the last month is not complete.')}</p>`}
-            ${line(t('Other dues'), p.other_amount)}${line(t('Outstanding advances'), p.loan_balance, true)}
-            <div class="row between line"><b>${t('Settlement net')}</b><b>${fmtMoney(p.net, cur())}</b></div><p class="tiny muted">${t('The final month salary is calculated by the normal payroll run.')}</p>`);
+          mount($('#prev', m.el), html`${line(t('Other dues'), p.other_amount)}${line(t('Outstanding advances'), p.loan_balance, true)}
+            <div class="row between line"><b>${t('Settlement net')}</b><b>${fmtMoney(p.net, cur())}</b></div><p class="tiny muted">${t('The last month salary comes from the payroll run: working days up to the last day, and the weekly day off only for complete weeks. No leave balance is paid.')}</p>`);
         } catch (e) { mount($('#prev', m.el), html`<span class="bad">${e.message}</span>`); }
       };
       f.last_day.onchange = upd; f.other_amount.oninput = debounce(upd, 400); upd();
