@@ -125,8 +125,11 @@ await db.tx(async () => {
   await db.run(`INSERT INTO payroll_adjustments(user_id, month, kind, amount, reason, status, created_by, approved_by) VALUES (?,?,?,?,?,'approved',?,?)`, others[0], today.slice(0, 7), 'bonus', 1000, 'Site safety record', hrId, hrId);
 
   for (const id of [mona, mgr, hrId, admin, ...others]) {
-    await db.run("INSERT INTO notifications(user_id, title, body) VALUES (?, 'Welcome to Hudoor', 'Sign in from your phone at your work location with a selfie.')", id);
+    await db.run("INSERT INTO notifications(user_id, title, body) VALUES (?, 'Welcome to Hudoor', 'Sign in from your phone at your work location.')", id);
   }
+  // Shift and employee locations (a shift or a person can have several).
+  await db.run('INSERT INTO shift_locations(shift_id, location_id) SELECT id, location_id FROM shifts WHERE location_id IS NOT NULL ON CONFLICT DO NOTHING');
+  await db.run('INSERT INTO user_locations(user_id, location_id) SELECT id, default_location_id FROM users WHERE default_location_id IS NOT NULL ON CONFLICT DO NOTHING');
 });
 
 console.log(`Seeded demo data. All demo accounts use the password: ${PASSWORD}`);

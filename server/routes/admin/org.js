@@ -42,6 +42,19 @@ function crud(path, table, schema, minRole, cols) {
 
 // ----- Locations -----
 r.get('/locations', async (_req, res) => res.json({ items: await db.all('SELECT * FROM locations ORDER BY active DESC, name') }));
+// A place still used by a shift, a roster day or an employee cannot be deleted (that would silently allow
+// signing in from anywhere); switch it off instead, or take it off those shifts / employees first.
+r.delete('/locations/:id', requireRole('admin'), async (req, res, next) => {
+  const lid = id(req.params.id);
+  const used = await db.get(`SELECT
+      (SELECT count(*) FROM shift_locations WHERE location_id = ?)::int AS shifts,
+      (SELECT count(*) FROM user_locations WHERE location_id = ?)::int AS employees,
+      (SELECT count(*) FROM schedules WHERE location_id = ? AND date >= to_char(CURRENT_DATE, 'YYYY-MM-DD'))::int AS days`, lid, lid, lid);
+  if (used.shifts || used.employees || used.days) {
+    throw bad('location_in_use', 'This location is still used by shifts or employees. Switch it off instead, or remove it from them first.', used);
+  }
+  next();
+});
 crud('locations', 'locations', z.object({
   name: z.string().trim().min(2).max(120), address: z.string().trim().max(300).nullable().optional(),
   lat: z.number().min(-90).max(90), lng: z.number().min(-180).max(180),
@@ -49,13 +62,51 @@ crud('locations', 'locations', z.object({
 }), 'admin', ['name', 'address', 'lat', 'lng', 'radius_m', 'active']);
 
 // ----- Shifts -----
-r.get('/shifts', async (_req, res) => res.json({ items: await db.all(`SELECT s.*, l.name AS location FROM shifts s LEFT JOIN locations l ON l.id = s.location_id ORDER BY s.active DESC, s.start_time`) }));
-crud('shifts', 'shifts', z.object({
+// A shift can be valid at several locations: signing in inside ANY of them counts.
+r.get('/shifts', async (_req, res) => res.json({ items: (await db.all(`SELECT s.*,
+      COALESCE((SELECT json_agg(sl.location_id ORDER BY l.name) FROM shift_locations sl JOIN locations l ON l.id = sl.location_id WHERE sl.shift_id = s.id), '[]') AS location_ids,
+      (SELECT string_agg(l.name, '، ' ORDER BY l.name) FROM shift_locations sl JOIN locations l ON l.id = sl.location_id WHERE sl.shift_id = s.id) AS location
+    FROM shifts s ORDER BY s.active DESC, s.start_time`)) }));
+const shiftSchema = z.object({
   name: z.string().trim().min(2).max(120), start_time: time, end_time: time,
   grace_minutes: z.number().int().min(0).max(240).optional(), open_before_minutes: z.number().int().min(0).max(240).optional(),
-  break_minutes: z.number().int().min(0).max(480).optional(), location_id: z.number().int().positive().nullable().optional(),
+  break_minutes: z.number().int().min(0).max(480).optional(), location_ids: z.array(z.number().int().positive()).max(50).optional(),
   color: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional(), active: z.union([z.literal(0), z.literal(1)]).optional(),
-}), 'admin', ['name', 'start_time', 'end_time', 'grace_minutes', 'open_before_minutes', 'break_minutes', 'location_id', 'color', 'active']);
+});
+const SHIFT_COLS = ['name', 'start_time', 'end_time', 'grace_minutes', 'open_before_minutes', 'break_minutes', 'color', 'active'];
+async function setShiftLocations(shiftId, ids) {
+  const list = [...new Set(ids)];
+  await db.run('DELETE FROM shift_locations WHERE shift_id = ?', shiftId);
+  for (const lid of list) await db.run('INSERT INTO shift_locations(shift_id, location_id) VALUES (?,?)', shiftId, lid);
+  await db.run('UPDATE shifts SET location_id = ? WHERE id = ?', list[0] ?? null, shiftId);
+}
+r.post('/shifts', requireRole('admin'), validate(shiftSchema), async (req, res) => {
+  const c = SHIFT_COLS.filter(k => req.body[k] !== undefined);
+  const nid = await db.tx(async () => {
+    const sid = await db.insert(`INSERT INTO shifts(${c.join(',')}) VALUES (${c.map(() => '?').join(',')})`, ...c.map(k => req.body[k]));
+    await setShiftLocations(sid, req.body.location_ids || []);
+    return sid;
+  });
+  await audit(req, 'shifts.create', 'shifts', nid, { location_ids: req.body.location_ids || [] });
+  res.status(201).json({ ok: true, id: nid });
+});
+r.patch('/shifts/:id', requireRole('admin'), validate(shiftSchema.partial()), async (req, res) => {
+  const sid = id(req.params.id);
+  if (!await db.get('SELECT 1 FROM shifts WHERE id = ?', sid)) throw notFound();
+  const c = SHIFT_COLS.filter(k => req.body[k] !== undefined);
+  await db.tx(async () => {
+    if (c.length) await db.run(`UPDATE shifts SET ${c.map(k => `${k} = ?`).join(',')} WHERE id = ?`, ...c.map(k => req.body[k]), sid);
+    if (req.body.location_ids) await setShiftLocations(sid, req.body.location_ids);
+  });
+  await audit(req, 'shifts.update', 'shifts', sid, { fields: c, location_ids: req.body.location_ids });
+  res.json({ ok: true });
+});
+r.delete('/shifts/:id', requireRole('admin'), async (req, res) => {
+  const ch = (await db.run('DELETE FROM shifts WHERE id = ?', id(req.params.id))).changes;
+  if (!ch) throw notFound();
+  await audit(req, 'shifts.delete', 'shifts', req.params.id);
+  res.json({ ok: true });
+});
 
 // ----- Schedules (roster) -----
 r.get('/schedules', validate(z.object({ from: date, to: date, department_id: z.coerce.number().int().positive().optional() }), 'query'), async (req, res) => {

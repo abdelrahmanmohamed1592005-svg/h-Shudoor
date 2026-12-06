@@ -16,7 +16,7 @@ module.exports = Object.freeze({
   databaseUrl: env.DATABASE_URL || env.POSTGRES_URL || '',
   databaseCa: env.DATABASE_CA ? env.DATABASE_CA.replace(/\\n/g, '\n') : '',
   poolMax: Number(env.PG_POOL_MAX) || (isVercel ? 3 : 10),
-  // Supabase Storage for selfies / receipts. Without it files go to DATA_DIR/uploads (local dev & tests).
+  // Supabase Storage for receipts / attachments. Without it files go to DATA_DIR/uploads (local dev & tests).
   supabaseUrl: (env.SUPABASE_URL || '').replace(/\/$/, ''),
   supabaseServiceKey: env.SUPABASE_SERVICE_ROLE_KEY || '',
   storageBucket: env.STORAGE_BUCKET || 'hudoor-private',
@@ -28,6 +28,4 @@ module.exports = Object.freeze({
   sessionTtlHours: Number(env.SESSION_TTL_HOURS) || 24 * 14,
   bootstrapDevEmail: (env.BOOTSTRAP_DEV_EMAIL || 'dev@hudoor.local').toLowerCase(),
   bootstrapDevPassword: env.BOOTSTRAP_DEV_PASSWORD || '',
-  maxSelfieBytes: 1.5 * 1024 * 1024,
-  minSelfieBytes: 4 * 1024,
 });

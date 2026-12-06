@@ -62,7 +62,7 @@ r.get('/me', async (req, res) => {
   u.permissions = [...P.permsOf(req.user)];
   u.is_admin = P.isAdmin(req.user);
   res.json({ user: u, company: s.company, timezone: s.timezone,
-    features: { require_selfie_in: s.attendance.require_selfie_in, require_selfie_out: s.attendance.require_selfie_out } });
+    features: {} });
 });
 
 r.post('/change-password', requireAuth, validate(z.object({

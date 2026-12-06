@@ -28,7 +28,8 @@ const userFields = {
   title: z.string().trim().max(120).optional().nullable(),
   department_id: z.number().int().positive().optional().nullable(),
   manager_id: z.number().int().positive().optional().nullable(),
-  default_location_id: z.number().int().positive().optional().nullable(),
+  // Extra places this person may sign in from (besides their shift's locations).
+  location_ids: z.array(z.number().int().positive()).max(50).optional(),
   base_salary: z.number().min(0).max(10_000_000).optional(),
   allowances: z.number().min(0).max(10_000_000).optional(),
   hire_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().nullable(),
@@ -49,6 +50,13 @@ const userFields = {
 function assertRoleGrant(actor, role, change = false) {
   if (RANK[role] > RANK[actor.role] || (role === 'developer' && actor.role !== 'developer')) throw forbidden('You cannot assign this role');
   if (!P.isAdmin(actor) && (change || role !== 'employee')) throw forbidden('Only the system administrator assigns roles');
+}
+
+async function setUserLocations(userId, ids) {
+  const list = [...new Set(ids)];
+  await db.run('DELETE FROM user_locations WHERE user_id = ?', userId);
+  for (const lid of list) await db.run('INSERT INTO user_locations(user_id, location_id) VALUES (?,?)', userId, lid);
+  await db.run('UPDATE users SET default_location_id = ? WHERE id = ?', list[0] ?? null, userId);
 }
 
 r.get('/employees', validate(z.object({
@@ -77,7 +85,7 @@ r.get('/employees/:id', async (req, res) => {
   const today = T.localDate(settings.get().timezone);
   const custom = (() => { try { return Array.isArray(JSON.parse(u.permissions)); } catch { return false; } })();
   res.json({
-    user: { ...u, permissions: [...P.permsOf(u)], custom_permissions: custom, is_admin: P.isAdmin(u) },
+    user: { ...u, location_ids: (await db.all('SELECT location_id FROM user_locations WHERE user_id = ? ORDER BY location_id', u.id)).map(x => x.location_id), permissions: [...P.permsOf(u)], custom_permissions: custom, is_admin: P.isAdmin(u) },
     devices: await db.all('SELECT id, label, user_agent, status, first_seen_at, last_seen_at FROM devices WHERE user_id = ? ORDER BY last_seen_at DESC', u.id),
     sessions: await db.all('SELECT id, ip, user_agent, created_at, last_seen_at FROM sessions WHERE user_id = ? AND revoked = 0 AND expires_at > ? ORDER BY last_seen_at DESC', u.id, T.nowIso()),
     balances: await balances.list(u.id, today),
@@ -98,7 +106,8 @@ r.post('/employees', requirePerm('employees.add'), validate(z.object({ ...userFi
   const newId = await db.insert(`INSERT INTO users(emp_code, name, email, phone, role, title, department_id, manager_id, default_location_id,
       base_salary, allowances, hire_date, avatar_color, status, password_hash, must_change_password,
       national_id, bank_name, bank_account, contract_type, contract_end_date, emergency_contact)
-    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,?,?,?,?,?,?)`, b.emp_code, b.name, b.email, b.phone ?? null, b.role, b.title ?? null, b.department_id ?? null, b.manager_id ?? null, b.default_location_id ?? null, b.base_salary ?? 0, b.allowances ?? 0, b.hire_date ?? null, b.avatar_color ?? randomColor(), b.status ?? 'active', hashPassword(pw), b.national_id ?? null, b.bank_name ?? null, b.bank_account ?? null, b.contract_type ?? 'permanent', b.contract_end_date ?? null, b.emergency_contact ?? null);
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,?,?,?,?,?,?)`, b.emp_code, b.name, b.email, b.phone ?? null, b.role, b.title ?? null, b.department_id ?? null, b.manager_id ?? null, b.location_ids?.[0] ?? null, b.base_salary ?? 0, b.allowances ?? 0, b.hire_date ?? null, b.avatar_color ?? randomColor(), b.status ?? 'active', hashPassword(pw), b.national_id ?? null, b.bank_name ?? null, b.bank_account ?? null, b.contract_type ?? 'permanent', b.contract_end_date ?? null, b.emergency_contact ?? null);
+  await setUserLocations(newId, b.location_ids || []);
   for (const f of ['base_salary', 'allowances']) if (b[f]) await db.run('INSERT INTO salary_changes(user_id, field, old_value, new_value, reason, changed_by) VALUES (?,?,?,?,?,?)', newId, f, null, b[f], 'Starting pay', req.user.id);
   await audit(req, 'employee.create', 'user', newId, { role: b.role, base_salary: b.base_salary ?? 0, allowances: b.allowances ?? 0 });
   res.status(201).json({ ok: true, id: newId, temporary_password: pw });
@@ -106,7 +115,7 @@ r.post('/employees', requirePerm('employees.add'), validate(z.object({ ...userFi
 
 r.patch('/employees/:id', requirePerm('employees.edit'), validate(z.object({ ...userFields, pay_reason: z.string().trim().max(300).optional() }).partial()), async (req, res) => {
   const u = await assertCanManage(req.user, id(req.params.id), { allowSelf: true });
-  const { pay_reason: payReason, ...b } = req.body;
+  const { pay_reason: payReason, location_ids: locationIds, ...b } = req.body;
   if (b.role && b.role !== u.role) assertRoleGrant(req.user, b.role, true);
   if (b.manager_id === u.id) throw bad('invalid_manager', 'An employee cannot manage themselves');
   // Only real changes count (the edit form sends every field, changed or not).
@@ -119,9 +128,10 @@ r.patch('/employees/:id', requirePerm('employees.edit'), validate(z.object({ ...
   if (payChanges.length && !(payReason?.length >= 3)) throw bad('reason_required', 'Write the reason for the salary change');
   for (const f of ['base_salary', 'allowances']) if (!payChanges.includes(f)) delete b[f];
   const cols = Object.keys(b);
-  if (!cols.length) return res.json({ ok: true });
+  if (!cols.length && !locationIds) return res.json({ ok: true });
   await db.tx(async () => {
-    await db.run(`UPDATE users SET ${cols.map(c => `${c} = ?`).join(', ')} WHERE id = ?`, ...cols.map(c => b[c] ?? null), u.id);
+    if (cols.length) await db.run(`UPDATE users SET ${cols.map(c => `${c} = ?`).join(', ')} WHERE id = ?`, ...cols.map(c => b[c] ?? null), u.id);
+    if (locationIds) await setUserLocations(u.id, locationIds);
     // A new role starts from that role's ready-made permissions; the admin can then adjust them.
     if (b.role && b.role !== u.role) await db.run('UPDATE users SET permissions = NULL WHERE id = ?', u.id);
     for (const f of payChanges) {
@@ -131,7 +141,7 @@ r.patch('/employees/:id', requirePerm('employees.edit'), validate(z.object({ ...
   if (payChanges.length) await notify(u.id, 'Your salary was updated', payReason, '/app/#/payroll');
   if (b.status === 'inactive') await db.run('UPDATE sessions SET revoked = 1 WHERE user_id = ?', u.id);
   const before = Object.fromEntries(cols.map(c => [c, u[c]]));
-  await audit(req, 'employee.update', 'user', u.id, { fields: cols, before, after: b, ...(payChanges.length ? { pay_reason: payReason } : {}) });
+  await audit(req, 'employee.update', 'user', u.id, { fields: locationIds ? [...cols, 'location_ids'] : cols, before, after: { ...b, ...(locationIds ? { location_ids: locationIds } : {}) }, ...(payChanges.length ? { pay_reason: payReason } : {}) });
   res.json({ ok: true });
 });
 

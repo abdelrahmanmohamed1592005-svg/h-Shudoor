@@ -23,7 +23,6 @@ const punch = z.object({
   lat: z.number().min(-90).max(90),
   lng: z.number().min(-180).max(180),
   accuracy: z.number().positive().max(100000),
-  selfie: z.string().max(2_200_000).optional().nullable(),
 });
 
 r.get('/today', async (req, res) => res.json({ server_time: new Date().toISOString(), shifts: await A.actionable(req.user.id) }));

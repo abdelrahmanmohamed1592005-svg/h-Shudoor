@@ -101,7 +101,7 @@ r.patch('/assignments/:id', validate(z.object({ status: z.enum(['todo', 'in_prog
 r.get('/directory', validate(z.object({ q: z.string().max(80).optional() }), 'query'), async (req, res) => {
   const q = `%${(req.q.q || '').replace(/[%_]/g, '')}%`;
   const today = T.localDate(tz());
-  // Live presence for today. Only the state is shared with colleagues, never location or selfies.
+  // Live presence for today. Only the state is shared with colleagues, never location.
   const items = await db.all(`SELECT u.id, u.name, u.title, u.email, u.phone, u.avatar_color, d.name AS department, d.name_ar AS department_ar,
       (SELECT a.status FROM attendance a WHERE a.user_id = u.id AND a.date = ? ORDER BY a.id DESC LIMIT 1) AS att_status,
       (SELECT a.check_in_at FROM attendance a WHERE a.user_id = u.id AND a.date = ? ORDER BY a.id DESC LIMIT 1) AS since,

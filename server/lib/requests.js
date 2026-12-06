@@ -127,7 +127,7 @@ async function applyApproval(reqRow, reviewer) {
       if (reqRow.leave_type_id) await balances.consume(reqRow.user_id, reqRow.leave_type_id, reqRow.start_date, 1);
       await penalties.waive(reqRow.user_id, reqRow.start_date, [payload.kind === 'early_leave' ? 'early_leave' : 'late'], reviewer.id, 'Covered by approved permission');
       break;
-    case 'remote': break; // remote days still require a (geofence-free) selfie sign-in
+    case 'remote': break; // remote days still need a sign-in from the phone (location recorded, no geofence)
     case 'adjustment': await applyAdjustment(reqRow, payload, reviewer); break;
     case 'advance': {
       if (await db.get("SELECT 1 FROM loans WHERE user_id = ? AND status = 'active'", reqRow.user_id)) throw conflict('active_loan', 'Employee already has an active advance');

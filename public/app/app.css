@@ -108,7 +108,6 @@ body { background: #f7f7f8; }
 /* ---------- misc pages ---------- */
 .hist .done-grid { margin-top: 8px; }
 .ci-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
-.selfie.ph { display: grid; place-items: center; color: #c5c9d1; }
 .faded { opacity: .55; }
 .search { position: relative; display: block; margin-bottom: 14px; }
 .search .ic { position: absolute; top: 50%; transform: translateY(-50%); inset-inline-start: 14px; color: var(--muted); }

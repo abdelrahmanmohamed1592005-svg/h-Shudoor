@@ -117,5 +117,4 @@ table.table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
 .seg button { flex: 1; border: 0; background: transparent; padding: 12px 8px; border-radius: 13px; color: var(--muted); font-size: 15px; cursor: pointer; transition: .2s; }
 .seg button.active { background: linear-gradient(180deg, var(--brand-2), var(--brand)); color: #fff; box-shadow: 0 6px 14px rgba(10, 149, 255, .3); }
 
-.selfie { width: 100%; aspect-ratio: 3/4; object-fit: cover; border-radius: 14px; background: #eef0f3; display: block; }
 .leaflet-container { font-family: var(--font); border-radius: 16px; z-index: 0; }

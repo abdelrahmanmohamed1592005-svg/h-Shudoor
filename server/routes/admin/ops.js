@@ -50,10 +50,11 @@ r.get('/overview', async (req, res) => {
     flagged, pending_requests: pendingReq, pending_devices: pendingDev,
     trend: T.dateRange(from, today).map(d => ({ date: d, on_time: tmap[d]?.on_time || 0, late: tmap[d]?.late || 0, absent: tmap[d]?.absent || 0 })),
     live: (await db.all(`SELECT a.id, a.user_id, u.name, u.avatar_color, u.title, a.status, a.check_in_at, a.check_out_at, a.in_lat, a.in_lng,
-        a.in_distance_m, a.in_selfie_id, a.late_minutes, a.flags, l.name AS location,
+        a.in_distance_m, a.late_minutes, a.flags, COALESCE(il.name, l.name) AS location,
         EXISTS(SELECT 1 FROM breaks b WHERE b.attendance_id = a.id AND b.end_at IS NULL) AS on_break
       FROM attendance a JOIN users u ON u.id = a.user_id LEFT JOIN schedules sc ON sc.id = a.schedule_id
       LEFT JOIN shifts s ON s.id = sc.shift_id LEFT JOIN locations l ON l.id = COALESCE(sc.location_id, s.location_id)
+      LEFT JOIN locations il ON il.id = a.in_location_id
       WHERE a.date = ? AND a.check_in_at IS NOT NULL AND ${f.sql} ORDER BY a.check_in_at DESC LIMIT 200`, today, ...f.params))
       .map(x => ({ ...x, flags: JSON.parse(x.flags) })),
     locations: await db.all('SELECT id, name, lat, lng, radius_m FROM locations WHERE active = 1'),
@@ -98,10 +99,11 @@ r.get('/attendance/:id', async (req, res) => {
   if (!a) throw notFound();
   const u = await assertCanManage(req.user, a.user_id, { allowSelf: true });
   const sc = a.schedule_id ? await db.get(`SELECT sc.date, s.name, s.start_time, s.end_time, l.name AS location, l.lat, l.lng, l.radius_m
-    FROM schedules sc JOIN shifts s ON s.id = sc.shift_id LEFT JOIN locations l ON l.id = COALESCE(sc.location_id, s.location_id) WHERE sc.id = ?`, a.schedule_id) : null;
+    FROM schedules sc JOIN shifts s ON s.id = sc.shift_id LEFT JOIN locations l ON l.id = COALESCE(?, sc.location_id, s.location_id) WHERE sc.id = ?`, a.in_location_id, a.schedule_id) : null;
+  const locName = async (lid) => lid ? (await db.get('SELECT name FROM locations WHERE id = ?', lid))?.name : null;
   const dev = async (did) => did ? await db.get('SELECT id, label, status, user_agent FROM devices WHERE id = ?', did) : null;
   res.json({
-    attendance: { ...a, flags: JSON.parse(a.flags) }, user: { id: u.id, name: u.name, emp_code: u.emp_code, avatar_color: u.avatar_color, title: u.title },
+    attendance: { ...a, flags: JSON.parse(a.flags), in_location: await locName(a.in_location_id), out_location: await locName(a.out_location_id) }, user: { id: u.id, name: u.name, emp_code: u.emp_code, avatar_color: u.avatar_color, title: u.title },
     shift: sc, in_device: await dev(a.in_device_id), out_device: await dev(a.out_device_id),
     breaks: await db.all('SELECT * FROM breaks WHERE attendance_id = ? ORDER BY start_at', a.id),
     penalties: await db.all('SELECT * FROM penalties WHERE attendance_id = ?', a.id),
@@ -422,7 +424,7 @@ const SETTING_SCHEMAS = {
   company: z.object({ name: z.string().trim().min(1).max(80), name_ar: z.string().trim().max(80), logo_text: z.string().trim().min(1).max(3), currency: z.string().trim().min(2).max(6) }),
   timezone: z.string().refine(v => { try { new Intl.DateTimeFormat('en', { timeZone: v }); return true; } catch { return false; } }, 'Unknown time zone'),
   attendance: z.object({
-    require_selfie_in: z.boolean(), require_selfie_out: z.boolean(), max_gps_accuracy_m: z.number().int().min(10).max(1000),
+    max_gps_accuracy_m: z.number().int().min(10).max(1000),
     allow_outside_geofence: z.boolean(), device_binding: z.boolean(), max_devices_per_user: z.number().int().min(1).max(10),
     max_travel_speed_kmh: z.number().min(20).max(2000), auto_checkout_after_hours: z.number().min(1).max(24),
     min_minutes_between_in_out: z.number().int().min(0).max(240), weekend_days: z.array(z.number().int().min(0).max(6)).max(6),

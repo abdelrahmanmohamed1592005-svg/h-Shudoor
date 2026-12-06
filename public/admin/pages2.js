@@ -90,7 +90,7 @@ export async function shifts({ outlet }) {
     <div class="card p0">${table([
       { label: t('Shift'), render: (s) => html`<span class="row gap-s"><i class="swatch" style="background:${s.color}"></i><b>${s.name}</b></span>` },
       { label: t('Time'), render: (s) => `${s.start_time} – ${s.end_time}${s.end_time <= s.start_time ? ' (+1)' : ''}` },
-      { label: t('Location'), render: (s) => s.location || '—' },
+      { label: t('Locations'), render: (s) => s.location || '—' },
       { label: t('Grace'), render: (s) => `${s.grace_minutes} min` }, { label: t('Opens before'), render: (s) => `${s.open_before_minutes} min` },
       { label: t('Break'), render: (s) => `${s.break_minutes} min` },
       { label: t('Status'), render: (s) => badge(s.active ? 'ok' : 'cancelled', t(s.active ? 'Active' : 'Inactive')) },
@@ -100,7 +100,7 @@ export async function shifts({ outlet }) {
     { name: 'start_time', label: t('Start time'), type: 'time', required: true, half: true }, { name: 'end_time', label: t('End time'), type: 'time', required: true, half: true },
     { name: 'grace_minutes', label: t('Grace period (min)'), type: 'int', min: 0, max: 240, half: true }, { name: 'open_before_minutes', label: t('Sign-in opens before (min)'), type: 'int', min: 0, max: 240, half: true },
     { name: 'break_minutes', label: t('Allowed break (min)'), type: 'int', min: 0, max: 480, half: true },
-    { name: 'location_id', label: t('Location (geofence)'), type: 'nullint', options: l.items.map(x => [x.id, x.name]), half: true },
+    { name: 'location_ids', label: t('Locations (sign-in allowed at any of them)'), type: 'multiselect', options: l.items.map(x => [x.id, x.name]), help: t('Leave empty to allow sign-in from anywhere (location still recorded).') },
     { name: 'color', label: t('Color'), type: 'color', half: true }, { name: 'active', label: t('Active'), type: 'checkbox', asInt: true, half: true },
   ], s || { grace_minutes: 15, open_before_minutes: 60, break_minutes: 60, color: '#0a95ff', active: 1 }, async (v) => {
     await api(s ? `/admin/shifts/${s.id}` : '/admin/shifts', { method: s ? 'PATCH' : 'POST', body: v }); reload(); return t('Saved');
@@ -158,7 +158,7 @@ function locationForm(l) {
     } catch { /* ignore */ }
   })();
   const del = $('#dell', m.el);
-  if (del) del.onclick = async () => { if (await confirmBox(t('Delete this location? Shifts using it will lose their geofence.'), { danger: true })) { await api(`/admin/locations/${l.id}`, { method: 'DELETE' }); m.close(); reload(); } };
+  if (del) del.onclick = async () => { if (await confirmBox(t('Delete this location?'), { danger: true })) { await api(`/admin/locations/${l.id}`, { method: 'DELETE' }); m.close(); reload(); } };
 }
 
 // ============================================================ Departments
@@ -247,8 +247,7 @@ export async function settingsPage({ outlet }) {
       <button class="btn primary">${t('Save')}</button></form>
     <form class="card" data-key="timezone"><h3>${t('Time zone')}</h3><label class="field"><span>${t('IANA time zone')}</span><input class="input" name="value" value="${s.timezone}" dir="ltr"></label><button class="btn primary">${t('Save')}</button></form>
     <form class="card" data-key="attendance"><h3>${t('Attendance & anti-fraud')}</h3>
-      <div class="col gap-s mb">${sw('require_selfie_in', A.require_selfie_in, t('Require selfie at sign-in'))}${sw('require_selfie_out', A.require_selfie_out, t('Require selfie at sign-out'))}
-        ${sw('device_binding', A.device_binding, t('Bind employees to approved phones'))}${sw('allow_outside_geofence', A.allow_outside_geofence, t('Allow sign-in outside the geofence (flagged)'))}</div>
+      <div class="col gap-s mb">${sw('device_binding', A.device_binding, t('Bind employees to approved phones'))}${sw('allow_outside_geofence', A.allow_outside_geofence, t('Allow sign-in outside the geofence (flagged)'))}</div>
       <div class="grid-form">${num('max_gps_accuracy_m', A.max_gps_accuracy_m, t('Max GPS inaccuracy (m)'), { min: 10 })}${num('max_devices_per_user', A.max_devices_per_user, t('Max devices per employee'), { min: 1 })}
         ${num('max_travel_speed_kmh', A.max_travel_speed_kmh, t('Impossible-travel speed (km/h)'), { min: 20 })}${num('auto_checkout_after_hours', A.auto_checkout_after_hours, t('Auto sign-out after shift end (h)'), { min: 1 })}
         ${num('min_minutes_between_in_out', A.min_minutes_between_in_out, t('Min minutes between in/out'))}</div>
