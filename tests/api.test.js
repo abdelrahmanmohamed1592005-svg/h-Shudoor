@@ -498,6 +498,13 @@ test('the system administrator cannot change their own salary, permissions or re
   const after = await db.get('SELECT base_salary, permissions FROM users WHERE id = ?', me);
   assert.deepEqual(after, before);
   assert.equal((await admin.get(`/admin/employees/${me}`)).status, 200);
+  // ...but the developer account can, with a reason, and it is recorded who did it
+  const dev = await login('dev@hudoor.local');
+  assert.equal((await dev.patch(`/admin/employees/${me}`, { base_salary: before.base_salary + 1000, pay_reason: 'Annual raise' })).status, 200);
+  const ch = await db.get('SELECT * FROM salary_changes WHERE user_id = ? ORDER BY id DESC LIMIT 1', me);
+  assert.equal(ch.changed_by, await uid('dev@hudoor.local'));
+  assert.equal(ch.reason, 'Annual raise');
+  await db.run('UPDATE users SET base_salary = ? WHERE id = ?', before.base_salary, me);
 });
 
 test('the system administrator sets each person\'s permissions; only the admin sets up the basics', async () => {
