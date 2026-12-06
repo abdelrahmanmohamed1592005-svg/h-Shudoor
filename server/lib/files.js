@@ -16,7 +16,7 @@ const SIGS = {
 const EXT = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'application/pdf': 'pdf' };
 
 /** Decode a data: URL, verify its real type by magic bytes, and store it outside the web root. */
-function saveDataUrl(ownerId, kind, dataUrl, { allowed, maxBytes, minBytes = 0 }) {
+async function saveDataUrl(ownerId, kind, dataUrl, { allowed, maxBytes, minBytes = 0 }) {
   const m = /^data:([a-z]+\/[a-z0-9.+-]+);base64,([A-Za-z0-9+/=]+)$/.exec(String(dataUrl || ''));
   if (!m) throw bad('invalid_file', 'Invalid file data');
   const mime = m[1];
@@ -28,23 +28,54 @@ function saveDataUrl(ownerId, kind, dataUrl, { allowed, maxBytes, minBytes = 0 }
 
   const sha = crypto.createHash('sha256').update(buf).digest('hex');
   // A selfie must be a fresh capture: reusing an earlier photo (byte-identical) is rejected.
-  if (kind === 'selfie' && db.prepare("SELECT 1 FROM files WHERE sha256 = ? AND kind = 'selfie'").get(sha)) {
+  if (kind === 'selfie' && await db.get("SELECT 1 FROM files WHERE sha256 = ? AND kind = 'selfie'", sha)) {
     throw bad('duplicate_selfie', 'This photo was already used. Take a new selfie.');
   }
   const id = uuid();
   const now = new Date();
-  const rel = path.join(kind, String(now.getUTCFullYear()), String(now.getUTCMonth() + 1).padStart(2, '0'), `${id}.${EXT[mime]}`);
-  const abs = path.join(config.uploadDir, rel);
-  fs.mkdirSync(path.dirname(abs), { recursive: true });
-  fs.writeFileSync(abs, buf, { mode: 0o600 });
-  db.prepare('INSERT INTO files(id, owner_id, kind, rel_path, mime, size, sha256) VALUES (?,?,?,?,?,?,?)')
-    .run(id, ownerId, kind, rel, mime, buf.length, sha);
+  const rel = path.posix.join(kind, String(now.getUTCFullYear()), String(now.getUTCMonth() + 1).padStart(2, '0'), `${id}.${EXT[mime]}`);
+  await storage.put(rel, buf, mime);
+  await db.run('INSERT INTO files(id, owner_id, kind, rel_path, mime, size, sha256) VALUES (?,?,?,?,?,?,?)', id, ownerId, kind, rel, mime, buf.length, sha);
   return { id, sha256: sha };
 }
 
-function absPath(file) {
-  const abs = path.resolve(config.uploadDir, file.rel_path);
-  if (!abs.startsWith(path.resolve(config.uploadDir) + path.sep)) throw bad('invalid_path', 'Invalid path');
-  return abs;
+/**
+ * Storage backend: a PRIVATE Supabase Storage bucket (service-role key, server side only),
+ * or the local DATA_DIR/uploads folder when Supabase is not configured (dev / tests).
+ * Files are never public: they are only streamed through /api/files/:id after an authorization check.
+ */
+const supa = () => !!(config.supabaseUrl && config.supabaseServiceKey);
+const safeRel = (rel) => { if (!/^[a-z]+\/\d{4}\/\d{2}\/[0-9a-f-]{36}\.[a-z]{3,4}$/.test(rel)) throw bad('invalid_path', 'Invalid path'); return rel; };
+const sHeaders = () => ({ Authorization: `Bearer ${config.supabaseServiceKey}`, apikey: config.supabaseServiceKey });
+let bucketReady = false;
+async function ensureBucket() {
+  if (bucketReady) return;
+  const r = await fetch(`${config.supabaseUrl}/storage/v1/bucket`, { method: 'POST', headers: { ...sHeaders(), 'Content-Type': 'application/json' },
+    body: JSON.stringify({ id: config.storageBucket, name: config.storageBucket, public: false, file_size_limit: 3 * 1024 * 1024 }) });
+  if (!r.ok && r.status !== 409 && !/already exists/i.test(await r.text())) throw new Error('Could not create storage bucket: ' + r.status);
+  bucketReady = true;
 }
-module.exports = { saveDataUrl, absPath };
+const storage = {
+  async put(rel, buf, mime) {
+    safeRel(rel);
+    if (!supa()) {
+      if (config.isVercel) throw new Error('Set SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY: Vercel has no permanent disk for photos.');
+      const abs = path.join(config.uploadDir, rel);
+      fs.mkdirSync(path.dirname(abs), { recursive: true });
+      fs.writeFileSync(abs, buf, { mode: 0o600 });
+      return;
+    }
+    await ensureBucket();
+    const r = await fetch(`${config.supabaseUrl}/storage/v1/object/${config.storageBucket}/${rel}`, {
+      method: 'POST', headers: { ...sHeaders(), 'Content-Type': mime, 'x-upsert': 'false', 'cache-control': 'private, max-age=0' }, body: buf });
+    if (!r.ok) throw new Error('Storage upload failed: ' + r.status);
+  },
+  async get(rel) {
+    safeRel(rel);
+    if (!supa()) return fs.readFileSync(path.join(config.uploadDir, rel));
+    const r = await fetch(`${config.supabaseUrl}/storage/v1/object/${config.storageBucket}/${rel}`, { headers: sHeaders() });
+    if (!r.ok) throw new Error('Storage download failed: ' + r.status);
+    return Buffer.from(await r.arrayBuffer());
+  },
+};
+module.exports = { saveDataUrl, storage };

@@ -1,8 +1,6 @@
 'use strict';
 // Developer console API (role: developer only).
 const express = require('express');
-const fs = require('fs');
-const path = require('path');
 const os = require('os');
 const { z } = require('zod');
 const db = require('../db');
@@ -17,114 +15,105 @@ const { notFound } = require('../lib/errors');
 const r = express.Router();
 const started = Date.now();
 
-r.get('/health', (_req, res) => {
-  const tables = db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name").all()
-    .map(t => ({ name: t.name, rows: db.prepare(`SELECT COUNT(*) n FROM "${t.name.replace(/"/g, '')}"`).get().n }));
-  const size = (f) => { try { return fs.statSync(f).size; } catch { return 0; } };
-  let uploads = 0;
-  const walk = (d) => { try { for (const e of fs.readdirSync(d, { withFileTypes: true })) { const p = path.join(d, e.name); if (e.isDirectory()) walk(p); else uploads += size(p); } } catch { /* empty */ } };
-  walk(config.uploadDir);
+r.get('/health', async (_req, res) => {
+  const tables = await db.all(`SELECT c.relname AS name, c.reltuples::bigint AS approx_rows, pg_total_relation_size(c.oid) AS bytes, c.relrowsecurity AS rls
+    FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'public' AND c.relkind = 'r' ORDER BY c.relname`);
+  for (const t of tables) t.rows = (await db.get(`SELECT COUNT(*) n FROM "${t.name.replace(/"/g, '')}"`)).n;
+  const info = await db.get("SELECT version() AS v, pg_database_size(current_database()) AS size, current_setting('server_version') AS sv");
+  const files = await db.get('SELECT COUNT(*) n, COALESCE(SUM(size),0) bytes FROM files');
   const mem = process.memoryUsage();
   res.json({
     status: 'ok', version: require('../../package.json').version, node: process.version, env: config.isProd ? 'production' : 'development',
-    uptime_s: Math.round((Date.now() - started) / 1000), pid: process.pid,
+    platform: config.isVercel ? 'Vercel' : 'Node server', uptime_s: Math.round((Date.now() - started) / 1000), pid: process.pid,
     memory: { rss: mem.rss, heap_used: mem.heapUsed, heap_total: mem.heapTotal },
     system: { load: os.loadavg(), cpus: os.cpus().length, free_mem: os.freemem(), total_mem: os.totalmem(), platform: `${os.platform()} ${os.release()}` },
-    db: { file_size: size(config.dbFile), wal_size: size(config.dbFile + '-wal'), sqlite: db.prepare('select sqlite_version() v').get().v,
-      integrity: db.pragma('quick_check', { simple: true }), journal: db.pragma('journal_mode', { simple: true }) },
-    uploads_bytes: uploads, timezone: settings.get().timezone, server_time: new Date().toISOString(), local_time: `${T.localDate(settings.get().timezone)} ${T.localTime(settings.get().timezone)}`,
+    db: { size: info.size, version: info.sv, all_rls: tables.every(t => t.rls), storage: config.supabaseUrl ? 'Supabase Storage' : 'Local disk' },
+    files: { count: files.n, bytes: files.bytes },
+    timezone: settings.get().timezone, server_time: new Date().toISOString(), local_time: `${T.localDate(settings.get().timezone)} ${T.localTime(settings.get().timezone)}`,
     tables,
-    errors_24h: db.prepare("SELECT COUNT(*) n FROM error_logs WHERE created_at > strftime('%Y-%m-%dT%H:%M:%fZ','now','-1 day')").get().n,
-    active_sessions: db.prepare("SELECT COUNT(*) n FROM sessions WHERE revoked = 0 AND expires_at > ?").get(T.nowIso()).n,
+    errors_24h: (await db.get('SELECT COUNT(*) n FROM error_logs WHERE created_at > ?', new Date(Date.now() - 864e5).toISOString())).n,
+    active_sessions: (await db.get("SELECT COUNT(*) n FROM sessions WHERE revoked = 0 AND expires_at > ?", T.nowIso())).n,
   });
 });
 
-r.get('/errors', (_req, res) => res.json({ items: db.prepare('SELECT e.*, u.name AS user FROM error_logs e LEFT JOIN users u ON u.id = e.user_id ORDER BY e.id DESC LIMIT 200').all() }));
-r.delete('/errors', (req, res) => { const n = db.prepare('DELETE FROM error_logs').run().changes; audit(req, 'dev.errors_cleared', 'error_logs', null, { n }); res.json({ ok: true, n }); });
+r.get('/errors', async (_req, res) => res.json({ items: await db.all('SELECT e.*, u.name AS user FROM error_logs e LEFT JOIN users u ON u.id = e.user_id ORDER BY e.id DESC LIMIT 200') }));
+r.delete('/errors', async (req, res) => { const n = (await db.run('DELETE FROM error_logs')).changes; await audit(req, 'dev.errors_cleared', 'error_logs', null, { n }); res.json({ ok: true, n }); });
 
-r.get('/audit', validate(z.object({ q: z.string().max(80).optional(), before: z.coerce.number().int().positive().optional() }), 'query'), (req, res) => {
+r.get('/audit', validate(z.object({ q: z.string().max(80).optional(), before: z.coerce.number().int().positive().optional() }), 'query'), async (req, res) => {
   const p = []; const where = ['1=1'];
-  if (req.q.q) { const q = `%${req.q.q.replace(/[%_]/g, '')}%`; where.push('(l.action LIKE ? OR l.entity LIKE ? OR u.name LIKE ? OR l.ip LIKE ?)'); p.push(q, q, q, q); }
+  if (req.q.q) { const q = `%${req.q.q.replace(/[%_]/g, '')}%`; where.push('(l.action ILIKE ? OR l.entity ILIKE ? OR u.name ILIKE ? OR l.ip ILIKE ?)'); p.push(q, q, q, q); }
   if (req.q.before) { where.push('l.id < ?'); p.push(req.q.before); }
-  res.json({ items: db.prepare(`SELECT l.*, u.name AS actor FROM audit_logs l LEFT JOIN users u ON u.id = l.actor_id WHERE ${where.join(' AND ')} ORDER BY l.id DESC LIMIT 300`).all(...p) });
+  res.json({ items: await db.all(`SELECT l.*, u.name AS actor FROM audit_logs l LEFT JOIN users u ON u.id = l.actor_id WHERE ${where.join(' AND ')} ORDER BY l.id DESC LIMIT 300`, ...p) });
 });
 
-r.get('/sessions', (_req, res) => res.json({ items: db.prepare(`SELECT s.id, s.ip, s.user_agent, s.created_at, s.last_seen_at, s.expires_at, u.name, u.role, u.email
-  FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.revoked = 0 AND s.expires_at > ? ORDER BY s.last_seen_at DESC LIMIT 500`).all(T.nowIso()) }));
-r.post('/sessions/:id/revoke', (req, res) => {
-  const ch = db.prepare('UPDATE sessions SET revoked = 1 WHERE id = ?').run(Number(req.params.id) || 0).changes;
+r.get('/sessions', async (_req, res) => res.json({ items: await db.all(`SELECT s.id, s.ip, s.user_agent, s.created_at, s.last_seen_at, s.expires_at, u.name, u.role, u.email
+  FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.revoked = 0 AND s.expires_at > ? ORDER BY s.last_seen_at DESC LIMIT 500`, T.nowIso()) }));
+r.post('/sessions/:id/revoke', async (req, res) => {
+  const ch = (await db.run('UPDATE sessions SET revoked = 1 WHERE id = ?', Number(req.params.id) || 0)).changes;
   if (!ch) throw notFound();
-  audit(req, 'dev.session_revoked', 'session', req.params.id);
+  await audit(req, 'dev.session_revoked', 'session', req.params.id);
   res.json({ ok: true });
 });
-r.post('/sessions/revoke-all', (req, res) => {
-  const n = db.prepare('UPDATE sessions SET revoked = 1 WHERE id != ?').run(req.sessionId).changes;
-  audit(req, 'dev.sessions_revoked_all', 'session', null, { n });
+r.post('/sessions/revoke-all', async (req, res) => {
+  const n = (await db.run('UPDATE sessions SET revoked = 1 WHERE id != ?', req.sessionId)).changes;
+  await audit(req, 'dev.sessions_revoked_all', 'session', null, { n });
   res.json({ ok: true, n });
 });
 
-r.get('/jobs', (_req, res) => res.json({ jobs: jobs.JOBS, runs: db.prepare('SELECT * FROM job_runs ORDER BY id DESC LIMIT 100').all() }));
-r.post('/jobs/:name/run', (req, res) => {
+r.get('/jobs', async (_req, res) => res.json({ jobs: jobs.JOBS, runs: await db.all('SELECT * FROM job_runs ORDER BY id DESC LIMIT 100') }));
+r.post('/jobs/:name/run', async (req, res) => {
   if (!jobs.JOBS.includes(req.params.name)) throw notFound('Unknown job');
-  const result = jobs.run(req.params.name);
-  audit(req, 'dev.job_run', 'job', req.params.name, { result });
+  const result = await jobs.run(req.params.name);
+  await audit(req, 'dev.job_run', 'job', req.params.name, { result });
   res.json({ ok: true, result });
 });
 
 r.get('/settings', (_req, res) => res.json({ value: settings.get(), defaults: settings.DEFAULTS }));
-r.post('/settings/reset/:key', (req, res) => {
+r.post('/settings/reset/:key', async (req, res) => {
   if (!(req.params.key in settings.DEFAULTS)) throw notFound();
-  db.prepare('DELETE FROM settings WHERE key = ?').run(req.params.key);
-  settings.reload();
-  audit(req, 'dev.settings_reset', 'settings', req.params.key);
+  await db.run('DELETE FROM settings WHERE key = ?', req.params.key);
+  await settings.reload();
+  await audit(req, 'dev.settings_reset', 'settings', req.params.key);
   res.json({ ok: true });
 });
 
-/** Consistent online backup using SQLite's backup API, streamed as a download. */
-r.post('/backup', async (req, res) => {
-  fs.mkdirSync(config.backupDir, { recursive: true });
-  const name = `hudoor-${new Date().toISOString().replace(/[:.]/g, '-')}.db`;
-  const file = path.join(config.backupDir, name);
-  await db.backup(file);
-  audit(req, 'dev.backup', 'database', name);
-  // keep the 10 newest backups
-  const all = fs.readdirSync(config.backupDir).filter(f => f.endsWith('.db')).sort();
-  for (const old of all.slice(0, Math.max(0, all.length - 10))) fs.unlinkSync(path.join(config.backupDir, old));
-  res.json({ ok: true, name });
-});
-r.get('/backups', (_req, res) => {
-  fs.mkdirSync(config.backupDir, { recursive: true });
-  res.json({ items: fs.readdirSync(config.backupDir).filter(f => /^hudoor-[\w-]+\.db$/.test(f)).sort().reverse()
-    .map(f => ({ name: f, size: fs.statSync(path.join(config.backupDir, f)).size })) });
-});
-r.get('/backups/:name', (req, res) => {
-  if (!/^hudoor-[\w-]+\.db$/.test(req.params.name)) throw notFound();
-  const f = path.join(config.backupDir, req.params.name);
-  if (!fs.existsSync(f)) throw notFound();
-  audit(req, 'dev.backup_download', 'database', req.params.name);
-  res.download(f);
-});
-
-r.post('/maintenance/vacuum', (req, res) => {
-  db.pragma('wal_checkpoint(TRUNCATE)');
-  db.exec('VACUUM; ANALYZE;');
-  audit(req, 'dev.vacuum', 'database');
-  res.json({ ok: true });
-});
-
-/** Read-only SQL console: a single SELECT, run through a statement flagged readonly by SQLite itself. */
-r.post('/sql', validate(z.object({ sql: z.string().trim().min(6).max(5000) })), (req, res) => {
-  const stmt = db.prepare(req.body.sql);
-  if (!stmt.reader || !stmt.readonly) throw require('../lib/errors').bad('read_only', 'Only read-only SELECT statements are allowed');
-  if (/password_hash|token_hash|nonce_hash|device_hash/i.test(req.body.sql)) throw require('../lib/errors').bad('sensitive', 'Secret columns cannot be queried');
-  const t0 = process.hrtime.bigint();
-  const rows = [];
-  for (const row of stmt.iterate()) {
-    for (const k of Object.keys(row)) if (/_hash$/i.test(k)) row[k] = '[redacted]';
-    rows.push(row); if (rows.length >= 500) break;
+/**
+ * Data export (JSON, every table). Supabase already takes automatic daily backups;
+ * this is an extra copy you control. Secret columns (*_hash) are never exported.
+ */
+r.get('/export', async (req, res) => {
+  const tables = (await db.all("SELECT tablename FROM pg_tables WHERE schemaname = 'public' AND tablename NOT IN ('rate_limits','checkin_challenges','sessions') ORDER BY tablename")).map(t => t.tablename);
+  const out = { exported_at: new Date().toISOString(), version: require('../../package.json').version, tables: {} };
+  for (const t of tables) {
+    const rows = await db.all(`SELECT * FROM "${t.replace(/"/g, '')}" ORDER BY 1`);
+    for (const row of rows) for (const k of Object.keys(row)) if (/_hash$/i.test(k)) delete row[k];
+    out.tables[t] = rows;
   }
-  audit(req, 'dev.sql', 'database', null, { sql: req.body.sql.slice(0, 500) });
-  res.json({ rows, columns: stmt.columns().map(c => c.name), truncated: rows.length >= 500, ms: Number(process.hrtime.bigint() - t0) / 1e6 });
+  await audit(req, 'dev.export', 'database', null, { tables: tables.length });
+  res.set('Content-Disposition', `attachment; filename="hudoor-export-${new Date().toISOString().slice(0, 10)}.json"`);
+  res.json(out);
+});
+
+r.post('/maintenance/vacuum', async (req, res) => {
+  await db.exec('ANALYZE');
+  await audit(req, 'dev.analyze', 'database');
+  res.json({ ok: true });
+});
+
+/** Read-only SQL console: runs inside a READ ONLY transaction with a 5 s timeout, then rolled back. */
+r.post('/sql', validate(z.object({ sql: z.string().trim().min(6).max(5000) })), async (req, res) => {
+  const { bad } = require('../lib/errors');
+  if (/password_hash|token_hash|nonce_hash|device_hash/i.test(req.body.sql)) throw bad('sensitive', 'Secret columns cannot be queried');
+  if (!/^\s*(select|with|explain)\b/i.test(req.body.sql) || /;\s*\S/.test(req.body.sql)) throw bad('read_only', 'Only read-only SELECT statements are allowed');
+  const t0 = process.hrtime.bigint();
+  let result;
+  try {
+    result = await db.readOnly((c) => c.query(req.body.sql.replace(/;\s*$/, '')));
+  } catch (e) { throw bad('sql_error', e.message); }
+  const rows = result.rows.slice(0, 500);
+  for (const row of rows) for (const k of Object.keys(row)) if (/_hash$/i.test(k)) row[k] = '[redacted]';
+  await audit(req, 'dev.sql', 'database', null, { sql: req.body.sql.slice(0, 500) });
+  res.json({ rows, columns: result.fields.map(f => f.name), truncated: result.rows.length > 500, ms: Number(process.hrtime.bigint() - t0) / 1e6 });
 });
 
 r.get('/routes', (_req, res) => res.json({ items: API_DOC }));

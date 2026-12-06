@@ -8,7 +8,9 @@ const { validate } = require('../middleware/validate');
 const { audit } = require('../lib/audit');
 
 const r = express.Router();
+const { PgStore } = require('../lib/ratestore');
 const limiter = rateLimit({
+  store: new PgStore('punch'),
   windowMs: 10 * 60e3, limit: config.isTest ? 1000 : 30, keyGenerator: (req) => 'u' + req.user.id,
   standardHeaders: 'draft-7', legacyHeaders: false,
   message: { error: 'rate_limited', message: 'Too many attempts. Wait a few minutes.' },
@@ -24,34 +26,34 @@ const punch = z.object({
   selfie: z.string().max(2_200_000).optional().nullable(),
 });
 
-r.get('/today', (req, res) => res.json({ server_time: new Date().toISOString(), shifts: A.actionable(req.user.id) }));
+r.get('/today', async (req, res) => res.json({ server_time: new Date().toISOString(), shifts: await A.actionable(req.user.id) }));
 
-r.post('/challenge', limiter, validate(z.object({ purpose: z.enum(['in', 'out', 'visit']) })), (req, res) => {
-  res.json(A.issueChallenge(req.user.id, req.body.purpose));
+r.post('/challenge', limiter, validate(z.object({ purpose: z.enum(['in', 'out', 'visit']) })), async (req, res) => {
+  res.json(await A.issueChallenge(req.user.id, req.body.purpose));
 });
 
-r.post('/check-in', limiter, validate(punch), (req, res) => {
-  const att = A.checkIn(req.user, req.body, req);
-  audit(req, 'attendance.check_in', 'attendance', att.id, { flags: att.flags, distance: att.in_distance_m });
+r.post('/check-in', limiter, validate(punch), async (req, res) => {
+  const att = await A.checkIn(req.user, req.body, req);
+  await audit(req, 'attendance.check_in', 'attendance', att.id, { flags: att.flags, distance: att.in_distance_m });
   res.json({ ok: true, attendance: att });
 });
 
-r.post('/check-out', limiter, validate(punch), (req, res) => {
-  const att = A.checkOut(req.user, req.body, req);
-  audit(req, 'attendance.check_out', 'attendance', att.id, { flags: att.flags, distance: att.out_distance_m });
+r.post('/check-out', limiter, validate(punch), async (req, res) => {
+  const att = await A.checkOut(req.user, req.body, req);
+  await audit(req, 'attendance.check_out', 'attendance', att.id, { flags: att.flags, distance: att.out_distance_m });
   res.json({ ok: true, attendance: att });
 });
 
 r.post('/visit', limiter, validate(punch.extend({
   place: z.string().trim().min(2).max(120), note: z.string().trim().max(500).optional().nullable(),
-})), (req, res) => {
-  const v = A.visit(req.user, req.body, req);
-  audit(req, 'attendance.visit', 'visit', v.id, { place: v.place, flags: v.flags });
+})), async (req, res) => {
+  const v = await A.visit(req.user, req.body, req);
+  await audit(req, 'attendance.visit', 'visit', v.id, { place: v.place, flags: v.flags });
   res.json({ ok: true, visit: v });
 });
 
 const sid = z.object({ schedule_id: z.number().int().positive() });
-r.post('/break/start', validate(sid), (req, res) => res.json({ ok: true, shift: A.startBreak(req.user, req.body.schedule_id) }));
-r.post('/break/end', validate(sid), (req, res) => res.json({ ok: true, shift: A.endBreak(req.user, req.body.schedule_id) }));
+r.post('/break/start', validate(sid), async (req, res) => res.json({ ok: true, shift: await A.startBreak(req.user, req.body.schedule_id) }));
+r.post('/break/end', validate(sid), async (req, res) => res.json({ ok: true, shift: await A.endBreak(req.user, req.body.schedule_id) }));
 
 module.exports = r;

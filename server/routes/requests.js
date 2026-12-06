@@ -16,13 +16,13 @@ const time = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/);
 r.get('/', validate(z.object({
   status: z.enum(['pending', 'approved', 'rejected', 'cancelled']).optional(),
   type: z.enum(['leave', 'permission', 'remote', 'adjustment', 'claim', 'overtime', 'advance']).optional(),
-}), 'query'), (req, res) => {
+}), 'query'), async (req, res) => {
   const where = ['r.user_id = ?']; const p = [req.user.id];
   if (req.q.status) { where.push('r.status = ?'); p.push(req.q.status); }
   if (req.q.type) { where.push('r.type = ?'); p.push(req.q.type); }
-  const items = db.prepare(`SELECT r.*, lt.name AS leave_type, lt.name_ar AS leave_type_ar, u.name AS reviewer
+  const items = await db.all(`SELECT r.*, lt.name AS leave_type, lt.name_ar AS leave_type_ar, u.name AS reviewer
     FROM requests r LEFT JOIN leave_types lt ON lt.id = r.leave_type_id LEFT JOIN users u ON u.id = r.reviewer_id
-    WHERE ${where.join(' AND ')} ORDER BY r.id DESC LIMIT 300`).all(...p);
+    WHERE ${where.join(' AND ')} ORDER BY r.id DESC LIMIT 300`, ...p);
   res.json({ items: items.map(i => ({ ...i, payload: JSON.parse(i.payload) })) });
 });
 
@@ -41,29 +41,27 @@ r.post('/', validate(z.object({
   category: z.enum(['transport', 'meals', 'supplies', 'travel', 'phone', 'other']).optional(),
   reason: z.string().trim().min(3).max(1000),
   attachment: z.string().max(4_000_000).optional(),
-})), (req, res) => {
-  const row = R.prepare(req.user, req.body);
-  if (row.payload.schedule_id && !db.prepare('SELECT 1 FROM schedules WHERE id = ? AND user_id = ?').get(row.payload.schedule_id, req.user.id)) throw notFound('Shift not found');
-  const pendingCount = db.prepare("SELECT COUNT(*) n FROM requests WHERE user_id = ? AND status = 'pending'").get(req.user.id).n;
+})), async (req, res) => {
+  const row = await R.prepare(req.user, req.body);
+  if (row.payload.schedule_id && !await db.get('SELECT 1 FROM schedules WHERE id = ? AND user_id = ?', row.payload.schedule_id, req.user.id)) throw notFound('Shift not found');
+  const pendingCount = (await db.get("SELECT COUNT(*) n FROM requests WHERE user_id = ? AND status = 'pending'", req.user.id)).n;
   if (pendingCount >= 30) throw conflict('too_many_pending', 'You have too many pending requests');
   const attachmentId = req.body.attachment
-    ? saveDataUrl(req.user.id, 'attachment', req.body.attachment, { allowed: ['image/jpeg', 'image/png', 'image/webp', 'application/pdf'], maxBytes: 2.5 * 1024 * 1024 }).id
+    ? (await saveDataUrl(req.user.id, 'attachment', req.body.attachment, { allowed: ['image/jpeg', 'image/png', 'image/webp', 'application/pdf'], maxBytes: 2.5 * 1024 * 1024 })).id
     : null;
-  const id = db.prepare(`INSERT INTO requests(user_id, type, leave_type_id, start_date, end_date, start_time, end_time, days, hours, amount, reason, attachment_id, payload)
-    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(req.user.id, row.type, row.leave_type_id, row.start_date, row.end_date, row.start_time, row.end_time,
-    row.days, row.hours, row.amount, row.reason, attachmentId, JSON.stringify(row.payload)).lastInsertRowid;
-  const me = db.prepare('SELECT manager_id, name FROM users WHERE id = ?').get(req.user.id);
-  const reviewers = new Set([me.manager_id, ...db.prepare("SELECT id FROM users WHERE role IN ('hr','admin') AND status='active'").all().map(x => x.id)]);
-  for (const rid of reviewers) if (rid && rid !== req.user.id) notify(rid, `New ${row.type} request`, `${me.name}: ${row.reason.slice(0, 120)}`, '/admin/#/requests');
-  audit(req, 'request.create', 'request', id, { type: row.type });
+  const id = await db.insert(`INSERT INTO requests(user_id, type, leave_type_id, start_date, end_date, start_time, end_time, days, hours, amount, reason, attachment_id, payload)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`, req.user.id, row.type, row.leave_type_id, row.start_date, row.end_date, row.start_time, row.end_time, row.days, row.hours, row.amount, row.reason, attachmentId, JSON.stringify(row.payload));
+  const me = await db.get('SELECT manager_id, name FROM users WHERE id = ?', req.user.id);
+  const reviewers = new Set([me.manager_id, ...(await db.all("SELECT id FROM users WHERE role IN ('hr','admin') AND status='active'")).map(x => x.id)]);
+  for (const rid of reviewers) if (rid && rid !== req.user.id) await notify(rid, `New ${row.type} request`, `${me.name}: ${row.reason.slice(0, 120)}`, '/admin/#/requests');
+  await audit(req, 'request.create', 'request', id, { type: row.type });
   res.status(201).json({ ok: true, id });
 });
 
-r.post('/:id/cancel', (req, res) => {
-  const ch = db.prepare("UPDATE requests SET status = 'cancelled' WHERE id = ? AND user_id = ? AND status = 'pending'")
-    .run(Number(req.params.id) || 0, req.user.id).changes;
+r.post('/:id/cancel', async (req, res) => {
+  const ch = (await db.run("UPDATE requests SET status = 'cancelled' WHERE id = ? AND user_id = ? AND status = 'pending'", Number(req.params.id) || 0, req.user.id)).changes;
   if (!ch) throw conflict('not_cancellable', 'Only your pending requests can be cancelled');
-  audit(req, 'request.cancel', 'request', req.params.id);
+  await audit(req, 'request.cancel', 'request', req.params.id);
   res.json({ ok: true });
 });
 

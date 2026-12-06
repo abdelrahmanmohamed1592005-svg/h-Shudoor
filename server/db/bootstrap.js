@@ -6,24 +6,23 @@ const config = require('../config');
 const { hashPassword } = require('../lib/security');
 
 let done = false;
-module.exports = function bootstrap() {
+module.exports = async function bootstrap() {
   if (done) return; done = true;
-  const lt = db.prepare('SELECT COUNT(*) n FROM leave_types').get().n;
+  const lt = (await db.get('SELECT COUNT(*) n FROM leave_types')).n;
   if (!lt) {
-    const ins = db.prepare('INSERT INTO leave_types(code, name, name_ar, unit, period, quota, paid) VALUES (?,?,?,?,?,?,?)');
-    ins.run('annual', 'Annual Leave', 'إجازة سنوية', 'day', 'year', 21, 1);
-    ins.run('emergency', 'Emergency Annual Leave', 'إجازة عارضة', 'day', 'year', 6, 1);
-    ins.run('sick', 'Sick Leave', 'إجازة مرضية', 'day', 'year', 15, 1);
-    ins.run('unpaid', 'Unpaid Leave', 'إجازة بدون أجر', 'day', 'year', 30, 0);
-    ins.run('permission', 'Permissions', 'أذونات', 'count', 'month', 4, 1);
+        await db.run('INSERT INTO leave_types(code, name, name_ar, unit, period, quota, paid) VALUES (?,?,?,?,?,?,?)', 'annual', 'Annual Leave', 'إجازة سنوية', 'day', 'year', 21, 1);
+    await db.run('INSERT INTO leave_types(code, name, name_ar, unit, period, quota, paid) VALUES (?,?,?,?,?,?,?)', 'emergency', 'Emergency Annual Leave', 'إجازة عارضة', 'day', 'year', 6, 1);
+    await db.run('INSERT INTO leave_types(code, name, name_ar, unit, period, quota, paid) VALUES (?,?,?,?,?,?,?)', 'sick', 'Sick Leave', 'إجازة مرضية', 'day', 'year', 15, 1);
+    await db.run('INSERT INTO leave_types(code, name, name_ar, unit, period, quota, paid) VALUES (?,?,?,?,?,?,?)', 'unpaid', 'Unpaid Leave', 'إجازة بدون أجر', 'day', 'year', 30, 0);
+    await db.run('INSERT INTO leave_types(code, name, name_ar, unit, period, quota, paid) VALUES (?,?,?,?,?,?,?)', 'permission', 'Permissions', 'أذونات', 'count', 'month', 4, 1);
   }
-  const users = db.prepare('SELECT COUNT(*) n FROM users').get().n;
+  const users = (await db.get('SELECT COUNT(*) n FROM users')).n;
   if (!users) {
     let pw = config.bootstrapDevPassword;
     const generated = !pw;
     if (generated) pw = crypto.randomBytes(9).toString('base64url') + '7a';
-    db.prepare(`INSERT INTO users(emp_code, name, email, password_hash, role, title, must_change_password)
-      VALUES ('DEV-001', 'System Developer', ?, ?, 'developer', 'Developer', ?)`).run(config.bootstrapDevEmail, hashPassword(pw), generated ? 1 : 0);
+    await db.run(`INSERT INTO users(emp_code, name, email, password_hash, role, title, must_change_password)
+      VALUES ('DEV-001', 'System Developer', ?, ?, 'developer', 'Developer', ?)`, config.bootstrapDevEmail, hashPassword(pw), generated ? 1 : 0);
     if (!config.isTest) {
       console.log('\n=== Hudoor first run ===');
       console.log(`Developer account: ${config.bootstrapDevEmail}`);

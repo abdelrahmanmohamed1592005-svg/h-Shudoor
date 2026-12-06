@@ -10,7 +10,8 @@ const { HttpError } = require('../lib/errors');
 module.exports = function csrf(req, _res, next) {
   if (['GET', 'HEAD', 'OPTIONS'].includes(req.method)) return next();
   if (req.get('x-requested-with') !== 'hudoor') return next(new HttpError(403, 'csrf', 'Missing request header'));
-  const origin = req.get('origin') || (req.get('referer') ? new URL(req.get('referer')).origin : null);
+  let origin = req.get('origin');
+  if (!origin && req.get('referer')) { try { origin = new URL(req.get('referer')).origin; } catch { return next(new HttpError(403, 'csrf', 'Bad referer')); } }
   if (origin) {
     const self = `${req.protocol}://${req.get('host')}`;
     if (origin !== self && !config.appOrigins.includes(origin)) {

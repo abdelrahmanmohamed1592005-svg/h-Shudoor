@@ -44,9 +44,10 @@ const DEFAULTS = {
   security: { max_failed_logins: 5, lockout_minutes: 15 },
 };
 
+// Settings are loaded once per request (see server/index.js) so get() stays synchronous everywhere.
 let cache = null;
-function load() {
-  const rows = db.prepare('SELECT key, value FROM settings').all();
+async function load() {
+  const rows = await db.all('SELECT key, value FROM settings');
   const out = structuredClone(DEFAULTS);
   for (const r of rows) {
     try {
@@ -58,12 +59,14 @@ function load() {
   cache = out;
   return out;
 }
-const get = () => cache || load();
-function set(key, value) {
+const get = () => {
+  if (!cache) throw new Error('settings not loaded: await settings.reload() first');
+  return cache;
+};
+async function set(key, value) {
   if (!(key in DEFAULTS)) throw new Error('Unknown setting ' + key);
-  db.prepare(`INSERT INTO settings(key, value, updated_at) VALUES (?, ?, strftime('%Y-%m-%dT%H:%M:%fZ','now'))
-              ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`)
-    .run(key, JSON.stringify(value));
-  cache = null;
+  await db.run(`INSERT INTO settings(key, value, updated_at) VALUES (?, ?, hudoor_now())
+              ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`, key, JSON.stringify(value));
+  await load();
 }
 module.exports = { get, set, DEFAULTS, reload: load };

@@ -1,53 +1,111 @@
-# Hudoor — HR, attendance & payroll
+# حضور — نظام الحضور والانصراف والرواتب
 
-Mobile web app for employees, an admin panel for managers / HR / finance, and a developer console. It runs on one Node.js server with a SQLite database.
+نظام متكامل لإدارة الموظفين:
+- **تطبيق الموظف** على الموبايل (يتثبّت زي التطبيق): تسجيل حضور وانصراف بالموقع وصورة سيلفي حيّة، طلبات، رصيد إجازات، سلف، كشف مرتب.
+- **لوحة الإدارة**: الحضور، الطلبات والموافقات، الجداول والورديات، الجزاءات، المرتبات، السلف، المكافآت والخصومات، الفروع والمواقع، الأقسام، الإجازات الرسمية، سجل العمليات.
+- **لوحة المطوّر**: صحة النظام، الأخطاء، الجلسات، المهام المجدولة، الإعدادات، استعلامات قراءة فقط، تنزيل نسخة من البيانات.
 
-## Running it
+العناوين بعد التشغيل:
+- تطبيق الموظف: `/app/`
+- لوحة الإدارة: `/admin/`
+- لوحة المطوّر: `/dev/`
+
+---
+
+## التشغيل على Vercel + Supabase (خطوة بخطوة)
+
+### ١) Supabase (قاعدة البيانات والصور)
+1. اعمل مشروع جديد على supabase.com واحفظ كلمة سر قاعدة البيانات.
+2. من **Project Settings → Database → Connection string** خد رابط **Transaction pooler** (البورت 6543). ده قيمة `DATABASE_URL`.
+3. من **Project Settings → API** خد:
+   - `Project URL`: ده قيمة `SUPABASE_URL`
+   - مفتاح `service_role`: ده قيمة `SUPABASE_SERVICE_ROLE_KEY`. **سرّي جداً**: يتحط في Vercel بس، عمره ما يتحط في الكود أو في GitHub.
+4. (اختياري ومُستحسن) من **Database → SSL configuration** نزّل الشهادة وحطها في `DATABASE_CA` عشان الاتصال يتأكد بالكامل.
+
+مش محتاج تعمل جداول بإيدك: أول طلب يوصل للنظام بيعمل الجداول لوحده. ومخزن الصور الخاص (`hudoor-private`) بيتعمل لوحده برضه.
+
+### ٢) GitHub
+ارفع المشروع على مستودع (يُفضّل يكون خاص).
+
+### ٣) Vercel
+1. **Add New → Project** واختار المستودع. الإعدادات جاهزة في `vercel.json`، متغيرش حاجة.
+2. في **Environment Variables** حط:
+
+| المتغير | القيمة |
+|---|---|
+| `DATABASE_URL` | رابط قاعدة البيانات (البورت 6543) |
+| `SUPABASE_URL` | رابط مشروع Supabase |
+| `SUPABASE_SERVICE_ROLE_KEY` | مفتاح service_role |
+| `CRON_SECRET` | كلام عشوائي طويل (مثلاً ناتج `openssl rand -hex 32`) |
+| `BOOTSTRAP_DEV_EMAIL` | إيميل أول حساب مطوّر |
+| `BOOTSTRAP_DEV_PASSWORD` | كلمة سر قوية (١٢ حرف على الأقل) |
+| `APP_ORIGIN` | (لو عندك دومين خاص) زي `https://hr.company.com` |
+| `DATABASE_CA` | (اختياري) الشهادة |
+
+3. اضغط **Deploy**.
+4. افتح `/dev/` وادخل بحساب المطوّر. من هناك أو من `/admin/` اعمل حساب مدير النظام والموظفين والفروع.
+
+### المهام المجدولة
+النظام بيعمل حاجات تلقائية: يقفل الأيام، يسجّل الغياب، يحسب الجزاءات، وينضّف البيانات القديمة.
+- Vercel بيشغّلها مرة كل يوم (الخطة المجانية بتسمح بمرة واحدة بس في اليوم).
+- عشان كده النظام بيشغّلها كمان مع الطلبات العادية لو فات عليها أكتر من ١٠ دقايق، فمش هتتأخر طول ما فيه حد بيستخدم النظام.
+
+---
+
+## الحماية
+- كلمات السر متشفّرة، والجلسات في كوكيز محمية، وفيه حماية من تزوير الطلبات، وحدّ لعدد المحاولات.
+- تسجيل الحضور لازم يكون:
+  - من جوه نطاق الفرع
+  - بصورة حيّة من الكاميرا (مش من المعرض)
+  - من موبايل الموظف المعتمد. أي موبايل جديد لازم الموارد البشرية توافق عليه.
+- الصور في مخزن خاص على Supabase، ومحدش بيشوفها غير اللي له صلاحية.
+- قاعدة البيانات مقفولة تماماً على أي وصول من برّه السيرفر.
+- استعلامات المطوّر قراءة فقط، ومش بتقدر تشوف كلمات السر.
+- كل عملية مهمة بتتسجّل في سجل العمليات.
+- الموافقات والمرتبات والتسويات محمية من التنفيذ المزدوج لو اتنين ضغطوا في نفس اللحظة.
+
+## أنواع المستخدمين
+| النوع | بيعمل إيه |
+|---|---|
+| **موظف** | يسجّل حضوره ويقدّم طلباته ويشوف مرتبه |
+| **مدير** | يتابع حضور فريقه بس، ويوافق على طلباتهم، ويعمل جداولهم |
+| **موارد بشرية** | كل الموظفين: الحضور والتعديل عليه، الطلبات، الجزاءات، تجهيز المرتبات وصرفها |
+| **مدير النظام** | كل اللي فوق، وكمان اعتماد المرتب النهائي والإعدادات والفروع |
+| **مطوّر** | كل اللي فوق، وكمان لوحة المطوّر (صحة النظام والأخطاء) |
+
+---
+
+## التشغيل على جهازك (للتجربة)
+محتاج Node 20 أو أحدث، وقاعدة PostgreSQL (ممكن تكون Supabase نفسها).
+
+```bash
+cp .env.example .env
+```
+
+عدّل `.env`. لو مش هتحط بيانات Supabase، الصور هتتحفظ في فولدر `data` على جهازك.
 
 ```bash
 npm install
-npm run seed          # demo data (add -- --reset to wipe first)
-npm start             # http://localhost:3000
-npm test              # API integration tests
 ```
 
-| URL | Who |
-| --- | --- |
-| `/app/` | Employees (phone): schedule, sign in/out, requests, payslips |
-| `/admin/` | Manager, HR, Admin |
-| `/dev/` | Developer only |
+```bash
+npm run build
+```
 
-Demo accounts (password `Hudoor2026`): `dev@`, `admin@`, `hr@`, `manager@`, `mona@`, `omar@`, `nour@`, `youssef@`, `mariam@` + `hudoor.local`.
+```bash
+npm run seed -- --reset
+```
 
-On a fresh database without a seed, a developer account is created and its temporary password is printed once in the server log. You can also set `BOOTSTRAP_DEV_EMAIL` / `BOOTSTRAP_DEV_PASSWORD`.
+```bash
+npm run dev
+```
 
-## Production
+أمر `seed` بيمسح القاعدة ويحط بيانات تجريبية. **متشغّلهوش على قاعدة الشغل الحقيقية.**
 
-* Put the app behind HTTPS (camera and GPS only work on HTTPS). Set `NODE_ENV=production`, `APP_ORIGIN=https://your.domain`, and `TRUST_PROXY=1` when it runs behind a reverse proxy.
-* Every piece of data lives in `DATA_DIR`: the database, selfies and receipts, and backups. Back up this folder.
-* `docker build -t hudoor . && docker run -p 3000:3000 -v hudoor-data:/data -e APP_ORIGIN=https://your.domain hudoor`
+للاختبارات (بتمسح القاعدة اللي تحددها، فاستخدم قاعدة مخصوصة للاختبار):
 
-## Roles
+```bash
+TEST_DATABASE_URL=postgresql://localhost/hudoor_test npm test
+```
 
-employee < manager (their own team only) < hr < admin < developer. Nobody can approve their own request. HR cannot modify an admin. A manager can only propose a bonus or deduction, and HR has to approve it.
-
-## Attendance anti-cheating
-
-* Each sign-in, sign-out and field visit needs a one-time server challenge that expires after 3 minutes. Times come from the server clock, never the phone.
-* GPS has to be inside the location's geofence, with a minimum accuracy. Impossible-travel jumps are flagged.
-* The selfie comes from the live camera only (no uploads). The server checks the image bytes and rejects reused photos. Files are only served to people allowed to see them.
-* Phones are bound to the employee: the first phone is approved automatically, and any later phone needs HR approval.
-* Field check-ins (visits) are only allowed while signed in and not on a break.
-
-## Money rules
-
-* Monthly payroll: base + allowances + approved claims, overtime and bonuses, minus penalties, absence, unpaid leave, approved deductions, loan installments, insurance and tax (both configurable).
-* A finalized month is locked: attendance, penalties, approvals and pay items for it can no longer be changed.
-* Each payout is recorded once (method + reference), and the employee confirms receipt. A bank CSV export is available.
-* End-of-service settlement: unused leave is encashed, outstanding advances are recovered, the account is closed, and sessions are revoked.
-
-## Known limits
-
-* A browser cannot detect fake GPS apps. Device binding, the geofence, travel checks and selfie review are the safeguards here.
-* The server does not do face matching. Selfies are reviewed by people.
-* The default tax brackets are examples only. Have your accountant check them before you enable tax.
+لو عايز تشغّله على سيرفر خاص بدل Vercel، فيه `Dockerfile` جاهز. محتاج بس تديله `DATABASE_URL`.

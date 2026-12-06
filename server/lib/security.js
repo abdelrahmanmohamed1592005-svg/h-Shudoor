@@ -35,4 +35,6 @@ function passwordProblem(pw) {
   return null;
 }
 
-module.exports = { hashPassword, verifyPassword, randomToken, sha256, uuid, passwordProblem, DUMMY_HASH };
+/** Constant-time string comparison. */
+const safeEqual = (a, b) => crypto.timingSafeEqual(crypto.createHash('sha256').update(String(a)).digest(), crypto.createHash('sha256').update(String(b)).digest());
+module.exports = { hashPassword, verifyPassword, randomToken, sha256, uuid, passwordProblem, DUMMY_HASH, safeEqual };

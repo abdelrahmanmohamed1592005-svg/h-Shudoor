@@ -15,8 +15,8 @@ function teamFilter(user, alias = 'u') {
 }
 
 /** Throws unless the current user may manage the given employee. Returns the employee row. */
-function assertCanManage(user, userId) {
-  const target = db.prepare('SELECT * FROM users WHERE id = ?').get(userId);
+async function assertCanManage(user, userId) {
+  const target = await db.get('SELECT * FROM users WHERE id = ?', userId);
   if (!target) throw notFound('Employee not found');
   if (isHrUp(user)) {
     // Only developers may touch developer accounts; admins can't be edited by HR.
@@ -26,7 +26,7 @@ function assertCanManage(user, userId) {
   }
   if (target.id === user.id) throw forbidden('You cannot review your own records');
   const f = teamFilter(user, 'u');
-  const ok = db.prepare(`SELECT 1 FROM users u WHERE u.id = ? AND ${f.sql}`).get(userId, ...f.params);
+  const ok = await db.get(`SELECT 1 FROM users u WHERE u.id = ? AND ${f.sql}`, userId, ...f.params);
   if (!ok) throw forbidden();
   return target;
 }

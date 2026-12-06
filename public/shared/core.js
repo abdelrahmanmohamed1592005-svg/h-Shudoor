@@ -1,3 +1,4 @@
+import { MESSAGES, CODES } from './errors-ar.js';
 // Hudoor shared front-end core: safe templating, API client, router, i18n, UI helpers.
 // Every interpolated value in html`` is HTML-escaped unless it is itself an html`` result.
 
@@ -14,7 +15,18 @@ export const raw = (s) => new Safe(s); // only for trusted, static markup (icons
 
 // ---------------- API ----------------
 export class ApiError extends Error {
-  constructor(status, body) { super(body?.message || `Request failed (${status})`); this.status = status; this.code = body?.error; this.details = body?.details; }
+  constructor(status, body) { super(localizeError(status, body)); this.status = status; this.code = body?.error; this.details = body?.details; }
+}
+/** Server messages are English; show them in Arabic when the interface is Arabic. */
+function localizeError(status, body) {
+  const msg = body?.message || `Request failed (${status})`;
+  if (lang !== 'ar') return msg;
+  if (MESSAGES[msg]) return MESSAGES[msg];
+  const c = CODES[body?.error] || (status === 403 ? CODES.forbidden : status >= 500 ? CODES.server_error : null);
+  if (!c) return msg;
+  let out = c;
+  for (const [k, v] of Object.entries(body?.details && typeof body.details === 'object' && !Array.isArray(body.details) ? body.details : {})) out = out.replaceAll(`{${k}}`, v);
+  return out;
 }
 const listeners = { unauth: [], pwchange: [] };
 export const onApi = (ev, fn) => listeners[ev].push(fn);
@@ -130,6 +142,9 @@ export function toast(msg, kind = 'ok', ms = 3500) {
   setTimeout(() => { el.classList.remove('show'); setTimeout(() => el.remove(), 300); }, ms);
 }
 
+const openModals = new Set();
+/** Close every open dialog (used when the user navigates to another page). */
+export function closeAllModals() { for (const c of [...openModals]) c(); }
 export function modal(content, { wide = false, sheet = false, onClose } = {}) {
   const wrap = document.createElement('div');
   wrap.className = `modal-wrap${sheet ? ' sheet' : ''}`;
@@ -139,7 +154,9 @@ export function modal(content, { wide = false, sheet = false, onClose } = {}) {
   document.body.append(wrap);
   document.body.classList.add('no-scroll');
   requestAnimationFrame(() => wrap.classList.add('open'));
+  let closed = false;
   const close = () => {
+    if (closed) return; closed = true; openModals.delete(close);
     wrap.classList.remove('open');
     document.removeEventListener('keydown', esck);
     setTimeout(() => { wrap.remove(); if (!$('.modal-wrap')) document.body.classList.remove('no-scroll'); onClose?.(); }, 200);
@@ -147,6 +164,7 @@ export function modal(content, { wide = false, sheet = false, onClose } = {}) {
   const esck = (e) => { if (e.key === 'Escape') close(); };
   document.addEventListener('keydown', esck);
   wrap.addEventListener('click', (e) => { if (e.target === wrap || e.target.closest('[data-close]')) close(); });
+  openModals.add(close);
   return { el: box, close };
 }
 
@@ -192,7 +210,7 @@ export function createRouter(routes, { outlet, before, after, notFound }) {
     }
     notFound?.(path);
   }
-  window.addEventListener('hashchange', go);
+  window.addEventListener('hashchange', () => { closeAllModals(); go(); });
   return { go, navigate: (h) => { if (location.hash === '#' + h) go(); else location.hash = h; } };
 }
 

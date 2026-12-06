@@ -2,7 +2,7 @@
   "name": "hudoor",
   "version": "1.0.0",
   "private": true,
-  "description": "Hudoor — workforce attendance & HR platform with geofenced selfie check-in, admin panel and developer console",
+  "description": "Hudoor — HR, attendance (GPS + selfie), requests and payroll. Node/Express + PostgreSQL (Supabase), deployable on Vercel.",
   "main": "server/index.js",
   "type": "commonjs",
   "engines": {
@@ -12,18 +12,20 @@
     "start": "node server/index.js",
     "dev": "node --watch server/index.js",
     "seed": "node server/db/seed.js",
-    "test": "node --test tests/*.test.js"
+    "test": "node --test --test-concurrency=1 tests/*.test.js",
+    "migrate": "node -e \"require('./server/db').migrate().then(() => { console.log('Database schema is up to date'); process.exit(0); })\"",
+    "build": "node scripts/vendor.js"
   },
   "dependencies": {
     "@fontsource/cairo": "^5.3.1",
     "@fontsource/poppins": "^5.3.1",
-    "better-sqlite3": "^13.2.0",
     "compression": "^1.8.2",
     "cookie-parser": "^1.4.7",
     "express": "^5.3.0",
     "express-rate-limit": "^8.7.5",
     "helmet": "^8.3.0",
     "leaflet": "^1.9.4",
+    "pg": "^8.23.1",
     "zod": "^4.6.7"
   }
 }

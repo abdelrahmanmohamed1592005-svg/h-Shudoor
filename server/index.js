@@ -13,9 +13,24 @@ const csrf = require('./middleware/csrf');
 const errorHandler = require('./middleware/errors');
 const { HttpError } = require('./lib/errors');
 const bootstrap = require('./db/bootstrap');
+const settings = require('./lib/settings');
+const jobs = require('./lib/jobs');
+const { PgStore } = require('./lib/ratestore');
+
+/** First request on a fresh instance: create tables if missing, then first-run data. */
+let readyP = null;
+function ensureReady() {
+  if (!readyP) {
+    readyP = (async () => {
+      const t = await db.get("SELECT to_regclass('public.rate_limits') AS t");
+      if (!t.t) await db.migrate();
+      await bootstrap();
+    })().catch((e) => { readyP = null; throw e; });
+  }
+  return readyP;
+}
 
 function createApp() {
-  bootstrap();
   const app = express();
   app.disable('x-powered-by');
   app.set('trust proxy', config.trustProxy);
@@ -47,7 +62,16 @@ function createApp() {
   // ---------- API ----------
   const api = express.Router();
   api.use((_req, res, next) => { res.set('Cache-Control', 'no-store'); next(); });
-  api.use(rateLimit({ windowMs: 60e3, limit: config.isTest ? 10000 : 300, standardHeaders: 'draft-7', legacyHeaders: false }));
+  api.use(async (_req, _res, next) => { await ensureReady(); await settings.reload(); next(); });
+  // Scheduled jobs: Vercel Cron calls this with CRON_SECRET. (Locally they also run on a timer.)
+  api.get('/cron/jobs', async (req, res) => {
+    const { safeEqual } = require('./lib/security');
+    if (!config.cronSecret || !safeEqual(req.get('authorization') || '', 'Bearer ' + config.cronSecret)) throw new HttpError(401, 'unauthorized', 'Bad cron secret');
+    res.json({ ok: true, result: await jobs.runAll() });
+  });
+  // Serverless safety net: if no cron ran for 10 minutes, the next request runs the jobs once.
+  if (config.isVercel) api.use(async (_req, _res, next) => { try { await jobs.runIfDue(10); } catch (e) { console.error('jobs', e.message); } next(); });
+  api.use(rateLimit({ windowMs: 60e3, limit: config.isTest ? 10000 : 300, standardHeaders: 'draft-7', legacyHeaders: false, store: new PgStore('api') }));
   api.use(loadUser);
   api.use(csrf);
   api.get('/health', (_req, res) => res.json({ ok: true }));
@@ -84,11 +108,11 @@ function createApp() {
 
 if (require.main === module) {
   const app = createApp();
-  require('./lib/jobs').start();
+  ensureReady().then(() => jobs.start()).catch((e) => { console.error('Database not ready:', e.message); process.exit(1); });
   const server = app.listen(config.port, () => console.log(`Hudoor running on http://localhost:${config.port}`));
-  const shutdown = () => { server.close(() => { db.close(); process.exit(0); }); setTimeout(() => process.exit(1), 5000).unref(); };
+  const shutdown = () => { server.close(async () => { await db.close(); process.exit(0); }); setTimeout(() => process.exit(1), 5000).unref(); };
   process.on('SIGTERM', shutdown);
   process.on('SIGINT', shutdown);
 }
 
-module.exports = { createApp };
+module.exports = { createApp, ensureReady };

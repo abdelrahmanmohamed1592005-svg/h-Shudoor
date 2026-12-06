@@ -21,7 +21,7 @@ const id = (v) => { const n = Number(v); if (!Number.isInteger(n) || n <= 0) thr
 const userFields = {
   emp_code: z.string().trim().min(1).max(30),
   name: z.string().trim().min(2).max(120),
-  email: z.string().trim().email().max(200),
+  email: z.string().trim().toLowerCase().email().max(200),
   phone: z.string().trim().max(30).optional().nullable(),
   role: z.enum(['employee', 'manager', 'hr', 'admin', 'developer']),
   title: z.string().trim().max(120).optional().nullable(),
@@ -51,37 +51,37 @@ function assertRoleGrant(actor, role) {
 r.get('/employees', validate(z.object({
   q: z.string().max(80).optional(), status: z.enum(['active', 'inactive']).optional(),
   department_id: z.coerce.number().int().positive().optional(),
-}), 'query'), (req, res) => {
+}), 'query'), async (req, res) => {
   const f = teamFilter(req.user, 'u');
   const where = [f.sql]; const p = [...f.params];
-  if (req.q.q) { where.push('(u.name LIKE ? OR u.email LIKE ? OR u.emp_code LIKE ?)'); const q = `%${req.q.q.replace(/[%_]/g, '')}%`; p.push(q, q, q); }
+  if (req.q.q) { where.push('(u.name ILIKE ? OR u.email ILIKE ? OR u.emp_code ILIKE ?)'); const q = `%${req.q.q.replace(/[%_]/g, '')}%`; p.push(q, q, q); }
   if (req.q.status) { where.push('u.status = ?'); p.push(req.q.status); }
   if (req.q.department_id) { where.push('u.department_id = ?'); p.push(req.q.department_id); }
   if (req.user.role !== 'developer') where.push("u.role != 'developer'");
-  const items = db.prepare(`SELECT u.id, u.emp_code, u.name, u.email, u.phone, u.role, u.title, u.status, u.avatar_color, u.base_salary,
+  const items = await db.all(`SELECT u.id, u.emp_code, u.name, u.email, u.phone, u.role, u.title, u.status, u.avatar_color, u.base_salary,
       u.department_id, u.manager_id, u.default_location_id, u.hire_date, u.last_login_at, u.contract_type, u.contract_end_date, d.name AS department, m.name AS manager,
       (SELECT COUNT(*) FROM devices dv WHERE dv.user_id = u.id AND dv.status = 'pending') AS pending_devices
     FROM users u LEFT JOIN departments d ON d.id = u.department_id LEFT JOIN users m ON m.id = u.manager_id
-    WHERE ${where.join(' AND ')} ORDER BY u.status, u.name LIMIT 1000`).all(...p);
+    WHERE ${where.join(' AND ')} ORDER BY u.status, u.name LIMIT 1000`, ...p);
   if (!isHrUp(req.user)) for (const it of items) delete it.base_salary;
   res.json({ items });
 });
 
-r.get('/employees/:id', (req, res) => {
-  const u = assertCanManage(req.user, id(req.params.id));
+r.get('/employees/:id', async (req, res) => {
+  const u = await assertCanManage(req.user, id(req.params.id));
   delete u.password_hash;
   if (!isHrUp(req.user)) for (const k of ['base_salary', 'allowances', 'national_id', 'bank_name', 'bank_account']) delete u[k]; // need-to-know
   const today = T.localDate(settings.get().timezone);
   res.json({
     user: u,
-    devices: db.prepare('SELECT id, label, user_agent, status, first_seen_at, last_seen_at FROM devices WHERE user_id = ? ORDER BY last_seen_at DESC').all(u.id),
-    sessions: db.prepare('SELECT id, ip, user_agent, created_at, last_seen_at FROM sessions WHERE user_id = ? AND revoked = 0 AND expires_at > ? ORDER BY last_seen_at DESC').all(u.id, T.nowIso()),
-    balances: balances.list(u.id, today),
-    recent: db.prepare('SELECT id, date, status, check_in_at, check_out_at, late_minutes, worked_minutes, flags FROM attendance WHERE user_id = ? ORDER BY date DESC LIMIT 14').all(u.id),
+    devices: await db.all('SELECT id, label, user_agent, status, first_seen_at, last_seen_at FROM devices WHERE user_id = ? ORDER BY last_seen_at DESC', u.id),
+    sessions: await db.all('SELECT id, ip, user_agent, created_at, last_seen_at FROM sessions WHERE user_id = ? AND revoked = 0 AND expires_at > ? ORDER BY last_seen_at DESC', u.id, T.nowIso()),
+    balances: await balances.list(u.id, today),
+    recent: await db.all('SELECT id, date, status, check_in_at, check_out_at, late_minutes, worked_minutes, flags FROM attendance WHERE user_id = ? ORDER BY date DESC LIMIT 14', u.id),
   });
 });
 
-r.post('/employees', requireRole('hr'), validate(z.object({ ...userFields, password: z.string().max(200).optional() })), (req, res) => {
+r.post('/employees', requireRole('hr'), validate(z.object({ ...userFields, password: z.string().max(200).optional() })), async (req, res) => {
   const b = req.body;
   assertRoleGrant(req.user, b.role);
   let pw = b.password;
@@ -89,19 +89,16 @@ r.post('/employees', requireRole('hr'), validate(z.object({ ...userFields, passw
   if (generated) pw = crypto.randomBytes(8).toString('base64url') + '9x';
   const prob = passwordProblem(pw);
   if (prob) throw bad('weak_password', prob);
-  const newId = db.prepare(`INSERT INTO users(emp_code, name, email, phone, role, title, department_id, manager_id, default_location_id,
+  const newId = await db.insert(`INSERT INTO users(emp_code, name, email, phone, role, title, department_id, manager_id, default_location_id,
       base_salary, allowances, hire_date, avatar_color, status, password_hash, must_change_password,
       national_id, bank_name, bank_account, contract_type, contract_end_date, emergency_contact)
-    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,?,?,?,?,?,?)`).run(b.emp_code, b.name, b.email, b.phone ?? null, b.role, b.title ?? null, b.department_id ?? null,
-    b.manager_id ?? null, b.default_location_id ?? null, b.base_salary ?? 0, b.allowances ?? 0, b.hire_date ?? null, b.avatar_color ?? randomColor(),
-    b.status ?? 'active', hashPassword(pw), b.national_id ?? null, b.bank_name ?? null, b.bank_account ?? null, b.contract_type ?? 'permanent',
-    b.contract_end_date ?? null, b.emergency_contact ?? null).lastInsertRowid;
-  audit(req, 'employee.create', 'user', newId, { role: b.role });
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,?,?,?,?,?,?)`, b.emp_code, b.name, b.email, b.phone ?? null, b.role, b.title ?? null, b.department_id ?? null, b.manager_id ?? null, b.default_location_id ?? null, b.base_salary ?? 0, b.allowances ?? 0, b.hire_date ?? null, b.avatar_color ?? randomColor(), b.status ?? 'active', hashPassword(pw), b.national_id ?? null, b.bank_name ?? null, b.bank_account ?? null, b.contract_type ?? 'permanent', b.contract_end_date ?? null, b.emergency_contact ?? null);
+  await audit(req, 'employee.create', 'user', newId, { role: b.role });
   res.status(201).json({ ok: true, id: newId, temporary_password: pw });
 });
 
-r.patch('/employees/:id', requireRole('hr'), validate(z.object(userFields).partial()), (req, res) => {
-  const u = assertCanManage(req.user, id(req.params.id));
+r.patch('/employees/:id', requireRole('hr'), validate(z.object(userFields).partial()), async (req, res) => {
+  const u = await assertCanManage(req.user, id(req.params.id));
   const b = req.body;
   if (b.role && b.role !== u.role) assertRoleGrant(req.user, b.role);
   if (b.manager_id === u.id) throw bad('invalid_manager', 'An employee cannot manage themselves');
@@ -110,81 +107,80 @@ r.patch('/employees/:id', requireRole('hr'), validate(z.object(userFields).parti
   }
   const cols = Object.keys(b);
   if (!cols.length) return res.json({ ok: true });
-  db.prepare(`UPDATE users SET ${cols.map(c => `${c} = ?`).join(', ')} WHERE id = ?`).run(...cols.map(c => b[c] ?? null), u.id);
-  if (b.status === 'inactive') db.prepare('UPDATE sessions SET revoked = 1 WHERE user_id = ?').run(u.id);
+  await db.run(`UPDATE users SET ${cols.map(c => `${c} = ?`).join(', ')} WHERE id = ?`, ...cols.map(c => b[c] ?? null), u.id);
+  if (b.status === 'inactive') await db.run('UPDATE sessions SET revoked = 1 WHERE user_id = ?', u.id);
   const before = Object.fromEntries(cols.map(c => [c, u[c]]));
-  audit(req, 'employee.update', 'user', u.id, { fields: cols, before, after: b });
+  await audit(req, 'employee.update', 'user', u.id, { fields: cols, before, after: b });
   res.json({ ok: true });
 });
 
-r.post('/employees/:id/reset-password', requireRole('hr'), (req, res) => {
-  const u = assertCanManage(req.user, id(req.params.id));
+r.post('/employees/:id/reset-password', requireRole('hr'), async (req, res) => {
+  const u = await assertCanManage(req.user, id(req.params.id));
   const pw = crypto.randomBytes(8).toString('base64url') + '9x';
-  db.prepare('UPDATE users SET password_hash = ?, must_change_password = 1, failed_logins = 0, locked_until = NULL WHERE id = ?').run(hashPassword(pw), u.id);
-  db.prepare('UPDATE sessions SET revoked = 1 WHERE user_id = ?').run(u.id);
-  audit(req, 'employee.reset_password', 'user', u.id);
+  await db.run('UPDATE users SET password_hash = ?, must_change_password = 1, failed_logins = 0, locked_until = NULL WHERE id = ?', hashPassword(pw), u.id);
+  await db.run('UPDATE sessions SET revoked = 1 WHERE user_id = ?', u.id);
+  await audit(req, 'employee.reset_password', 'user', u.id);
   res.json({ ok: true, temporary_password: pw });
 });
 
-r.post('/employees/:id/unlock', requireRole('hr'), (req, res) => {
-  const u = assertCanManage(req.user, id(req.params.id));
-  db.prepare('UPDATE users SET failed_logins = 0, locked_until = NULL WHERE id = ?').run(u.id);
-  audit(req, 'employee.unlock', 'user', u.id);
+r.post('/employees/:id/unlock', requireRole('hr'), async (req, res) => {
+  const u = await assertCanManage(req.user, id(req.params.id));
+  await db.run('UPDATE users SET failed_logins = 0, locked_until = NULL WHERE id = ?', u.id);
+  await audit(req, 'employee.unlock', 'user', u.id);
   res.json({ ok: true });
 });
 
-r.post('/employees/:id/revoke-sessions', requireRole('hr'), (req, res) => {
-  const u = assertCanManage(req.user, id(req.params.id));
-  const n = db.prepare('UPDATE sessions SET revoked = 1 WHERE user_id = ?').run(u.id).changes;
-  audit(req, 'employee.revoke_sessions', 'user', u.id, { n });
+r.post('/employees/:id/revoke-sessions', requireRole('hr'), async (req, res) => {
+  const u = await assertCanManage(req.user, id(req.params.id));
+  const n = (await db.run('UPDATE sessions SET revoked = 1 WHERE user_id = ?', u.id)).changes;
+  await audit(req, 'employee.revoke_sessions', 'user', u.id, { n });
   res.json({ ok: true, revoked: n });
 });
 
-r.post('/employees/:id/devices/:did', requireRole('hr'), validate(z.object({ status: z.enum(['approved', 'blocked', 'pending', 'deleted']) })), (req, res) => {
-  const u = assertCanManage(req.user, id(req.params.id));
+r.post('/employees/:id/devices/:did', requireRole('hr'), validate(z.object({ status: z.enum(['approved', 'blocked', 'pending', 'deleted']) })), async (req, res) => {
+  const u = await assertCanManage(req.user, id(req.params.id));
   const did = id(req.params.did);
   const ch = req.body.status === 'deleted'
-    ? db.prepare('DELETE FROM devices WHERE id = ? AND user_id = ?').run(did, u.id).changes
-    : db.prepare('UPDATE devices SET status = ? WHERE id = ? AND user_id = ?').run(req.body.status, did, u.id).changes;
+    ? (await db.run('DELETE FROM devices WHERE id = ? AND user_id = ?', did, u.id)).changes
+    : (await db.run('UPDATE devices SET status = ? WHERE id = ? AND user_id = ?', req.body.status, did, u.id)).changes;
   if (!ch) throw notFound('Device not found');
-  if (req.body.status === 'approved') notify(u.id, 'Your device was approved', 'You can now sign in from this phone.');
-  audit(req, 'device.' + req.body.status, 'device', did, { user_id: u.id });
+  if (req.body.status === 'approved') await notify(u.id, 'Your device was approved', 'You can now sign in from this phone.');
+  await audit(req, 'device.' + req.body.status, 'device', did, { user_id: u.id });
   res.json({ ok: true });
 });
 
 r.put('/employees/:id/balances', requireRole('hr'), validate(z.object({
   leave_type_id: z.number().int().positive(), period_key: z.string().regex(/^\d{4}(-\d{2})?$/),
   entitled: z.number().min(0).max(366), used: z.number().min(0).max(366),
-})), (req, res) => {
-  const u = assertCanManage(req.user, id(req.params.id));
+})), async (req, res) => {
+  const u = await assertCanManage(req.user, id(req.params.id));
   const b = req.body;
-  db.prepare(`INSERT INTO leave_balances(user_id, leave_type_id, period_key, entitled, used) VALUES (?,?,?,?,?)
-    ON CONFLICT(user_id, leave_type_id, period_key) DO UPDATE SET entitled = excluded.entitled, used = excluded.used`)
-    .run(u.id, b.leave_type_id, b.period_key, b.entitled, b.used);
-  audit(req, 'balance.set', 'user', u.id, b);
+  await db.run(`INSERT INTO leave_balances(user_id, leave_type_id, period_key, entitled, used) VALUES (?,?,?,?,?)
+    ON CONFLICT(user_id, leave_type_id, period_key) DO UPDATE SET entitled = excluded.entitled, used = excluded.used`, u.id, b.leave_type_id, b.period_key, b.entitled, b.used);
+  await audit(req, 'balance.set', 'user', u.id, b);
   res.json({ ok: true });
 });
 
 // ----- Departments -----
-r.get('/departments', (_req, res) => {
-  res.json({ items: db.prepare(`SELECT d.*, m.name AS manager, (SELECT COUNT(*) FROM users u WHERE u.department_id = d.id AND u.status='active') AS headcount
-    FROM departments d LEFT JOIN users m ON m.id = d.manager_id ORDER BY d.name`).all() });
+r.get('/departments', async (_req, res) => {
+  res.json({ items: await db.all(`SELECT d.*, m.name AS manager, (SELECT COUNT(*) FROM users u WHERE u.department_id = d.id AND u.status='active') AS headcount
+    FROM departments d LEFT JOIN users m ON m.id = d.manager_id ORDER BY d.name`) });
 });
 const deptSchema = z.object({ name: z.string().trim().min(2).max(120), name_ar: z.string().trim().max(120).optional().nullable(), manager_id: z.number().int().positive().optional().nullable() });
-r.post('/departments', requireRole('hr'), validate(deptSchema), (req, res) => {
-  const nid = db.prepare('INSERT INTO departments(name, name_ar, manager_id) VALUES (?,?,?)').run(req.body.name, req.body.name_ar ?? null, req.body.manager_id ?? null).lastInsertRowid;
-  audit(req, 'department.create', 'department', nid);
+r.post('/departments', requireRole('hr'), validate(deptSchema), async (req, res) => {
+  const nid = await db.insert('INSERT INTO departments(name, name_ar, manager_id) VALUES (?,?,?)', req.body.name, req.body.name_ar ?? null, req.body.manager_id ?? null);
+  await audit(req, 'department.create', 'department', nid);
   res.status(201).json({ ok: true, id: nid });
 });
-r.patch('/departments/:id', requireRole('hr'), validate(deptSchema.partial()), (req, res) => {
+r.patch('/departments/:id', requireRole('hr'), validate(deptSchema.partial()), async (req, res) => {
   const cols = Object.keys(req.body);
-  if (cols.length) db.prepare(`UPDATE departments SET ${cols.map(c => `${c} = ?`).join(', ')} WHERE id = ?`).run(...cols.map(c => req.body[c] ?? null), id(req.params.id));
-  audit(req, 'department.update', 'department', req.params.id);
+  if (cols.length) await db.run(`UPDATE departments SET ${cols.map(c => `${c} = ?`).join(', ')} WHERE id = ?`, ...cols.map(c => req.body[c] ?? null), id(req.params.id));
+  await audit(req, 'department.update', 'department', req.params.id);
   res.json({ ok: true });
 });
-r.delete('/departments/:id', requireRole('admin'), (req, res) => {
-  db.prepare('DELETE FROM departments WHERE id = ?').run(id(req.params.id));
-  audit(req, 'department.delete', 'department', req.params.id);
+r.delete('/departments/:id', requireRole('admin'), async (req, res) => {
+  await db.run('DELETE FROM departments WHERE id = ?', id(req.params.id));
+  await audit(req, 'department.delete', 'department', req.params.id);
   res.json({ ok: true });
 });
 
