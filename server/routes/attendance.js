@@ -28,7 +28,7 @@ const punch = z.object({
 
 r.get('/today', async (req, res) => res.json({ server_time: new Date().toISOString(), shifts: await A.actionable(req.user.id) }));
 
-r.post('/challenge', limiter, validate(z.object({ purpose: z.enum(['in', 'out', 'visit']) })), async (req, res) => {
+r.post('/challenge', limiter, validate(z.object({ purpose: z.enum(['in', 'out']) })), async (req, res) => {
   res.json(await A.issueChallenge(req.user.id, req.body.purpose));
 });
 
@@ -42,14 +42,6 @@ r.post('/check-out', limiter, validate(punch), async (req, res) => {
   const att = await A.checkOut(req.user, req.body, req);
   await audit(req, 'attendance.check_out', 'attendance', att.id, { flags: att.flags, distance: att.out_distance_m });
   res.json({ ok: true, attendance: att });
-});
-
-r.post('/visit', limiter, validate(punch.extend({
-  place: z.string().trim().min(2).max(120), note: z.string().trim().max(500).optional().nullable(),
-})), async (req, res) => {
-  const v = await A.visit(req.user, req.body, req);
-  await audit(req, 'attendance.visit', 'visit', v.id, { place: v.place, flags: v.flags });
-  res.json({ ok: true, visit: v });
 });
 
 const sid = z.object({ schedule_id: z.number().int().positive() });

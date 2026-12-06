@@ -372,33 +372,10 @@ test('salary payout is recorded once and confirmed by the employee; settlement c
   assert.equal((await hr.post(`/admin/employees/${await uid('mariam@hudoor.local')}/settlement`, { last_day: today, reason: 'Resigned' })).status, 409);
 });
 
-test('field check-ins need an active sign-in, a live selfie and are visible to the manager', async () => {
-  const email = 'omar@hudoor.local';
-  const c = await login(email);
-  const sid = await openShiftFor(email);
-  const device_id = 'dev_omar_phone_00000000001';
-  const visit = async (extra = {}) => {
-    const { body: { nonce } } = await c.post('/attendance/challenge', { purpose: 'visit' });
-    return c.post('/attendance/visit', { schedule_id: sid, nonce, device_id, lat: 30.2, lng: 31.5, accuracy: 20, selfie: jpeg(), place: 'Client site', ...extra });
-  };
-  assert.equal((await visit()).status, 409); // not signed in yet
-  const { body: { nonce } } = await c.post('/attendance/challenge', { purpose: 'in' });
-  assert.equal((await c.post('/attendance/check-in', { schedule_id: sid, nonce, device_id, ...BADR, accuracy: 15, selfie: jpeg() })).status, 200);
-  assert.equal((await visit({ selfie: undefined })).status, 400); // selfie mandatory
-  const ok = await visit();
-  assert.equal(ok.status, 200, JSON.stringify(ok.body));
-  assert.equal(ok.body.visit.place, 'Client site');
-  assert.equal((await visit()).status, 400); // too soon after the previous one
-  // A nonce issued for sign-in cannot be reused for a visit
-  const { body: { nonce: n2 } } = await c.post('/attendance/challenge', { purpose: 'in' });
-  assert.equal((await c.post('/attendance/visit', { schedule_id: sid, nonce: n2, device_id, lat: 30.2, lng: 31.5, accuracy: 20, selfie: jpeg(), place: 'X1' })).status, 400);
-  const mine = await c.get('/me/visits');
-  assert.equal(mine.body.items.length, 1);
-  const att = (await db.get('SELECT id FROM attendance WHERE schedule_id = ?', sid)).id;
-  const hr = await login('hr@hudoor.local');
-  const det = await hr.get('/admin/attendance/' + att);
-  assert.equal(det.body.visits.length, 1);
-  // Employees only see approved pay adjustments
+test('field check-ins are switched off: no visit nonce, no visit route', async () => {
+  const c = await login('omar@hudoor.local');
+  assert.equal((await c.post('/attendance/challenge', { purpose: 'visit' })).status, 400);
+  assert.equal((await c.post('/attendance/visit', { place: 'Client site' })).status, 404);
   const adj = await c.get('/me/pay-adjustments');
   assert.ok(adj.body.items.every(a => ['bonus', 'deduction'].includes(a.kind)));
 });
