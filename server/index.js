@@ -56,7 +56,7 @@ function createApp() {
         'default-src': ["'self'"],
         'script-src': ["'self'"],
         'style-src': ["'self'", "'unsafe-inline'"],
-        'img-src': ["'self'", 'data:', 'blob:', 'https://*.tile.openstreetmap.org'],
+        'img-src': ["'self'", 'data:', 'blob:', 'https://tile.openstreetmap.org'],
         'media-src': ["'self'", 'blob:'],
         'connect-src': ["'self'"],
         'font-src': ["'self'", 'data:'],
@@ -66,6 +66,8 @@ function createApp() {
       },
     },
     crossOriginEmbedderPolicy: false,
+    // Send only our site name to other sites (never the page path): the map tiles require it.
+    referrerPolicy: { policy: 'strict-origin-when-cross-origin' },
     strictTransportSecurity: config.isProd ? { maxAge: 31536000, includeSubDomains: true } : false,
   }));
   app.use((_req, res, next) => { res.set('Permissions-Policy', 'camera=(self), geolocation=(self), microphone=()'); next(); });
