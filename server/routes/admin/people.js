@@ -8,7 +8,7 @@ const T = require('../../lib/time');
 const settings = require('../../lib/settings');
 const balances = require('../../lib/balances');
 const { hashPassword, passwordProblem } = require('../../lib/security');
-const { requireRole, requirePerm, RANK } = require('../../middleware/auth');
+const { requireRole, requirePerm } = require('../../middleware/auth');
 const P = require('../../lib/perms');
 const { validate } = require('../../middleware/validate');
 const { teamFilter, assertCanManage, isHrUp } = require('../../lib/scope');
@@ -24,7 +24,8 @@ const userFields = {
   name: z.string().trim().min(2).max(120),
   email: z.string().trim().toLowerCase().email().max(200),
   phone: z.string().trim().max(30).optional().nullable(),
-  role: z.enum(['employee', 'manager', 'hr', 'admin', 'developer']),
+  // The system administrator / developer accounts are created only from the developer console.
+  role: z.enum(['employee', 'manager', 'hr']),
   title: z.string().trim().max(120).optional().nullable(),
   department_id: z.number().int().positive().optional().nullable(),
   manager_id: z.number().int().positive().optional().nullable(),
@@ -45,10 +46,10 @@ const userFields = {
 
 /**
  * Roles are part of the system basics: only the system administrator gives or changes a role
- * (HR may only add plain employees). Developer accounts only by developers.
+ * (HR may only add plain employees). The system administrator and developer accounts are not created here.
  */
 function assertRoleGrant(actor, role, change = false) {
-  if (RANK[role] > RANK[actor.role] || (role === 'developer' && actor.role !== 'developer')) throw forbidden('You cannot assign this role');
+  if (!['employee', 'manager', 'hr'].includes(role)) throw forbidden('You cannot assign this role');
   if (!P.isAdmin(actor) && (change || role !== 'employee')) throw forbidden('Only the system administrator assigns roles');
 }
 
@@ -68,7 +69,7 @@ r.get('/employees', validate(z.object({
   if (req.q.q) { where.push('(u.name ILIKE ? OR u.email ILIKE ? OR u.emp_code ILIKE ?)'); const q = `%${req.q.q.replace(/[%_]/g, '')}%`; p.push(q, q, q); }
   if (req.q.status) { where.push('u.status = ?'); p.push(req.q.status); }
   if (req.q.department_id) { where.push('u.department_id = ?'); p.push(req.q.department_id); }
-  if (req.user.role !== 'developer') where.push("u.role != 'developer'");
+  where.push(P.staffSql('u'));
   const items = await db.all(`SELECT u.id, u.emp_code, u.name, u.email, u.phone, u.role, u.title, u.status, u.avatar_color, u.base_salary,
       u.department_id, u.manager_id, u.default_location_id, u.hire_date, u.last_login_at, u.contract_type, u.contract_end_date, d.name AS department, m.name AS manager,
       (SELECT COUNT(*) FROM devices dv WHERE dv.user_id = u.id AND dv.status = 'pending') AS pending_devices
@@ -145,9 +146,12 @@ r.patch('/employees/:id', requirePerm('employees.edit'), validate(z.object({ ...
   res.json({ ok: true });
 });
 
-r.post('/employees/:id/reset-password', requirePerm('employees.security'), async (req, res) => {
+// Forgotten password: the manager types a new one (or lets the system generate it); the person must change it at next sign-in.
+r.post('/employees/:id/reset-password', requirePerm('employees.security'), validate(z.object({ password: z.string().max(200).optional() })), async (req, res) => {
   const u = await assertCanManage(req.user, id(req.params.id), { allowSelf: true });
-  const pw = crypto.randomBytes(8).toString('base64url') + '9x';
+  const pw = req.body.password || crypto.randomBytes(8).toString('base64url') + '9x';
+  const prob = passwordProblem(pw);
+  if (prob) throw bad('weak_password', prob);
   await db.run('UPDATE users SET password_hash = ?, must_change_password = 1, failed_logins = 0, locked_until = NULL WHERE id = ?', hashPassword(pw), u.id);
   await db.run('UPDATE sessions SET revoked = 1 WHERE user_id = ?', u.id);
   await audit(req, 'employee.reset_password', 'user', u.id);
@@ -228,7 +232,7 @@ r.put('/employees/:id/permissions', requireRole('admin'), validate(z.object({
 
 // ----- Departments -----
 r.get('/departments', async (_req, res) => {
-  res.json({ items: await db.all(`SELECT d.*, m.name AS manager, (SELECT COUNT(*) FROM users u WHERE u.department_id = d.id AND u.status='active') AS headcount
+  res.json({ items: await db.all(`SELECT d.*, m.name AS manager, (SELECT COUNT(*) FROM users u WHERE u.department_id = d.id AND u.status='active' AND u.role NOT IN ('admin','developer')) AS headcount
     FROM departments d LEFT JOIN users m ON m.id = d.manager_id ORDER BY d.name`) });
 });
 const deptSchema = z.object({ name: z.string().trim().min(2).max(120), name_ar: z.string().trim().max(120).optional().nullable(), manager_id: z.number().int().positive().optional().nullable() });

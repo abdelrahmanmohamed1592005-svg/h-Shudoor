@@ -43,18 +43,19 @@ await db.tx(async () => {
     const winter = await db.insert('INSERT INTO shifts(name, start_time, end_time, grace_minutes, open_before_minutes, break_minutes, location_id, color) VALUES (?,?,?,?,?,?,?,?)', '10:00AM to 06:00PM (Badr) - Winter- Development', '10:00', '18:00', 15, 60, 60, badr, '#0a95ff');
   const office = await db.insert('INSERT INTO shifts(name, start_time, end_time, grace_minutes, open_before_minutes, break_minutes, location_id, color) VALUES (?,?,?,?,?,?,?,?)', '09:00AM to 05:00PM (New Cairo)', '09:00', '17:00', 15, 60, 60, cairo, '#16a085');
 
-    const admin = await db.insert(`INSERT INTO users(emp_code, name, email, phone, password_hash, role, title, department_id, manager_id, default_location_id,
-    base_salary, allowances, hire_date, avatar_color) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, 'EMP-001', 'Ahmed Fathy', 'admin@hudoor.local', '01000000001', pw, 'admin', 'General Manager', null, null, cairo, 60000, 5000, '2019-01-01', '#2c3e50');
+  await db.insert(`INSERT INTO users(emp_code, name, email, phone, password_hash, role, title, department_id, manager_id, default_location_id,
+    base_salary, allowances, hire_date, avatar_color) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, 'SYS-ADMIN', 'Ahmed Fathy', 'admin@hudoor.local', '01000000001', pw, 'admin', 'System administrator', null, null, null, 0, 0, null, '#2c3e50');
+  // The system administrator is a system account, not an employee: no department, pay, shifts or manager role.
   const hrId = await db.insert(`INSERT INTO users(emp_code, name, email, phone, password_hash, role, title, department_id, manager_id, default_location_id,
-    base_salary, allowances, hire_date, avatar_color) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, 'EMP-002', 'سارة محمود', 'hr@hudoor.local', '01000000002', pw, 'hr', 'HR Manager', hr, admin, cairo, 30000, 2000, '2020-03-01', '#e84393');
+    base_salary, allowances, hire_date, avatar_color) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, 'EMP-002', 'سارة محمود', 'hr@hudoor.local', '01000000002', pw, 'hr', 'HR Manager', hr, null, cairo, 30000, 2000, '2020-03-01', '#e84393');
   const mgr = await db.insert(`INSERT INTO users(emp_code, name, email, phone, password_hash, role, title, department_id, manager_id, default_location_id,
-    base_salary, allowances, hire_date, avatar_color) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, 'EMP-003', 'م. خالد عبد الرحمن', 'manager@hudoor.local', '01000000003', pw, 'manager', 'مدير التطوير', dev, admin, badr, 40000, 3000, '2020-06-01', '#16a085');
+    base_salary, allowances, hire_date, avatar_color) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, 'EMP-003', 'م. خالد عبد الرحمن', 'manager@hudoor.local', '01000000003', pw, 'manager', 'مدير التطوير', dev, null, badr, 40000, 3000, '2020-06-01', '#16a085');
   const mona = await db.insert(`INSERT INTO users(emp_code, name, email, phone, password_hash, role, title, department_id, manager_id, default_location_id,
     base_salary, allowances, hire_date, avatar_color) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, 'EMP-104', 'منه صلاح', 'mona@hudoor.local', '01000000104', pw, 'employee', 'مسئول التسويق', dev, mgr, badr, 15000, 1000, '2023-02-15', '#8e44ad');
   const otherRows = [
     ['EMP-105', 'Omar Hassan', 'omar@hudoor.local', 'Site Engineer', dev, mgr, badr, 18000, '#e67e22'],
     ['EMP-106', 'نور الهدى علي', 'nour@hudoor.local', 'Architect', dev, mgr, badr, 20000, '#0a95ff'],
-    ['EMP-107', 'Youssef Adel', 'youssef@hudoor.local', 'Accountant', fin, admin, cairo, 16000, '#c0392b'],
+    ['EMP-107', 'Youssef Adel', 'youssef@hudoor.local', 'Accountant', fin, hrId, cairo, 16000, '#c0392b'],
     ['EMP-108', 'Mariam Tarek', 'mariam@hudoor.local', 'HR Specialist', hr, hrId, cairo, 12000, '#6c5ce7'],
   ];
   const others = [];
@@ -63,7 +64,6 @@ await db.tx(async () => {
 
   await db.run('UPDATE departments SET manager_id = ? WHERE id = ?', mgr, dev);
   await db.run('UPDATE departments SET manager_id = ? WHERE id = ?', hrId, hr);
-  await db.run('UPDATE departments SET manager_id = ? WHERE id = ?', admin, fin);
 
   // Rosters: 3 weeks back, 2 weeks ahead, skipping Fri/Sat.
     const people = [[mona, winter], [mgr, winter], [others[0], winter], [others[1], winter], [others[2], office], [others[3], office], [hrId, office]];
@@ -117,14 +117,14 @@ await db.tx(async () => {
   await db.run('INSERT INTO holidays(date, name) VALUES (?,?)', `${today.slice(0, 4)}-12-25`, 'Christmas (Coptic office closure)');
 
   // HR data: contracts, bank details, a salary advance and a manager's bonus proposal awaiting HR.
-  await db.run("UPDATE users SET national_id = '29801010100' || id, bank_name = 'CIB', bank_account = 'EG3800190005000000000' || id WHERE role != 'developer'");
+  await db.run("UPDATE users SET national_id = '29801010100' || id, bank_name = 'CIB', bank_account = 'EG3800190005000000000' || id WHERE role NOT IN ('admin','developer')");
   await db.run("UPDATE users SET contract_type = 'fixed_term', contract_end_date = ? WHERE id = ?", T.addDays(today, 20), others[0]);
   await db.run("UPDATE users SET contract_type = 'probation', contract_end_date = ? WHERE id = ?", T.addDays(today, 40), others[3]);
   await db.run(`INSERT INTO loans(user_id, principal, installments, installment_amount, start_month, note, created_by) VALUES (?,?,?,?,?,?,?)`, others[1], 6000, 3, 2000, today.slice(0, 7), 'Salary advance — family occasion', hrId);
   await db.run(`INSERT INTO payroll_adjustments(user_id, month, kind, amount, reason, status, created_by) VALUES (?,?,?,?,?,'pending',?)`, mona, today.slice(0, 7), 'bonus', 1500, 'Winter campaign delivered ahead of schedule', mgr);
   await db.run(`INSERT INTO payroll_adjustments(user_id, month, kind, amount, reason, status, created_by, approved_by) VALUES (?,?,?,?,?,'approved',?,?)`, others[0], today.slice(0, 7), 'bonus', 1000, 'Site safety record', hrId, hrId);
 
-  for (const id of [mona, mgr, hrId, admin, ...others]) {
+  for (const id of [mona, mgr, hrId, ...others]) {
     await db.run("INSERT INTO notifications(user_id, title, body) VALUES (?, 'Welcome to H&S(HR)', 'Sign in from your phone at your work location.')", id);
   }
   // Shift and employee locations (a shift or a person can have several).

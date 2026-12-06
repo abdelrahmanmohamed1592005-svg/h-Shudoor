@@ -223,7 +223,8 @@ test('managers see only their team and cannot escalate privileges', async () => 
   assert.equal((await m.get('/admin/payroll')).status, 403);
   assert.equal(((await m.get('/admin/employees/' + await uid('mona@hudoor.local'))).body.user.base_salary), undefined, 'salary hidden from managers');
   const hr = await login('hr@hudoor.local');
-  assert.equal((await hr.post('/admin/employees', { emp_code: 'X1', name: 'Bad Admin', email: 'x1@x.com', role: 'admin' })).status, 403);
+  assert.equal((await hr.post('/admin/employees', { emp_code: 'X1', name: 'Bad Admin', email: 'x1@x.com', role: 'admin' })).status, 400);
+  assert.equal((await hr.post('/admin/employees', { emp_code: 'X1', name: 'Bad HR', email: 'x1@x.com', role: 'hr' })).status, 403);
   assert.equal((await hr.patch('/admin/employees/' + await uid('hr@hudoor.local'), { base_salary: 1e6 })).status, 403);
 });
 
@@ -485,26 +486,107 @@ test('nobody can act on their own money or attendance records', async () => {
   assert.equal((await hr.get(`/admin/employees/${me}`)).status, 200);
 });
 
-test('the system administrator cannot change their own salary, permissions or records either', async () => {
+test('the system administrator is a system account, not an employee, and cannot act on itself', async () => {
   const admin = await login('admin@hudoor.local');
   const me = await uid('admin@hudoor.local');
   const month = T.addDays(T.localDate(settings.get().timezone), 40).slice(0, 7);
-  const before = await db.get('SELECT base_salary, permissions FROM users WHERE id = ?', me);
-  assert.equal((await admin.patch(`/admin/employees/${me}`, { base_salary: 999999, pay_reason: 'raise for me' })).status, 403);
-  assert.equal((await admin.put(`/admin/employees/${me}/permissions`, { permissions: ['audit.view'], reason: 'mine' })).status, 403);
-  assert.equal((await admin.post('/admin/loans', { user_id: me, principal: 1000, installments: 2, start_month: month, note: 'for me' })).status, 403);
-  const pid = await db.insert("INSERT INTO penalties(user_id, date, rule, reason, days) VALUES (?, ?, 'manual', 'x', 1)", me, month + '-12');
-  assert.equal((await admin.post(`/admin/penalties/${pid}/waive`, { reason: 'my own' })).status, 403);
-  const after = await db.get('SELECT base_salary, permissions FROM users WHERE id = ?', me);
-  assert.deepEqual(after, before);
-  assert.equal((await admin.get(`/admin/employees/${me}`)).status, 200);
-  // ...but the developer account can, with a reason, and it is recorded who did it
+  const refused = (r) => assert.ok([403, 404].includes(r.status), `expected refusal, got ${r.status} ${JSON.stringify(r.body)}`);
+  // Not an employee: not in the employee list, payroll, directory; no employee app
+  assert.ok(!(await admin.get('/admin/employees')).body.items.some(u => u.id === me));
+  refused(await admin.get(`/admin/employees/${me}`));
+  refused(await admin.patch(`/admin/employees/${me}`, { base_salary: 999999, pay_reason: 'raise for me' }));
+  refused(await admin.put(`/admin/employees/${me}/permissions`, { permissions: ['audit.view'], reason: 'mine' }));
+  refused(await admin.post('/admin/loans', { user_id: me, principal: 1000, installments: 2, start_month: month, note: 'for me' }));
+  refused(await admin.post('/admin/penalties', { user_id: me, date: month + '-12', days: 1, reason: 'test' }));
+  assert.equal((await admin.get('/attendance/today')).status, 403);
+  assert.equal((await admin.get('/me/dashboard')).status, 403);
+  assert.equal((await admin.post('/requests', { type: 'leave', start_date: month + '-12', reason: 'x' })).status, 403);
+  const gen = await admin.post('/admin/payroll/generate', { month });
+  const run = (await admin.get('/admin/payroll/' + gen.body.id)).body;
+  assert.ok(!run.slips.some(x => x.user_id === me), 'no payslip for the system administrator');
+  const emp = await login('mona@hudoor.local');
+  assert.ok(!(await emp.get('/me/directory')).body.items.some(u => u.id === me));
+  // Nobody can make another system administrator from the employee screens
+  assert.equal((await admin.post('/admin/employees', { emp_code: 'X2', name: 'Second Admin', email: 'x2@x.com', role: 'admin' })).status, 400);
+  assert.equal((await admin.patch('/admin/employees/' + await uid('hr@hudoor.local'), { role: 'admin' })).status, 400);
+  // The administrator changes their own password like anyone else
+  assert.equal((await admin.post('/auth/change-password', { current_password: 'Hudoor2026', new_password: 'Adm1n-New-Pass-2026' })).status, 200);
+  await db.run('UPDATE users SET password_hash = ? WHERE id = ?', require('../server/lib/security').hashPassword('Hudoor2026'), me);
+});
+
+test('the developer manages the one system administrator account', async () => {
   const dev = await login('dev@hudoor.local');
-  assert.equal((await dev.patch(`/admin/employees/${me}`, { base_salary: before.base_salary + 1000, pay_reason: 'Annual raise' })).status, 200);
-  const ch = await db.get('SELECT * FROM salary_changes WHERE user_id = ? ORDER BY id DESC LIMIT 1', me);
-  assert.equal(ch.changed_by, await uid('dev@hudoor.local'));
-  assert.equal(ch.reason, 'Annual raise');
-  await db.run('UPDATE users SET base_salary = ? WHERE id = ?', before.base_salary, me);
+  const admin = await login('admin@hudoor.local');
+  const me = await uid('admin@hudoor.local');
+  // Only the developer reaches this page
+  assert.equal((await admin.get('/dev/admin-account')).status, 403);
+  const cur = (await dev.get('/dev/admin-account')).body;
+  assert.equal(cur.admin.id, me); assert.equal(cur.count, 1);
+  // There can only be one
+  const second = await dev.post('/dev/admin-account', { name: 'Another Admin', email: 'other-admin@x.com' });
+  assert.equal(second.status, 409); assert.equal(second.body.error, 'admin_exists');
+  await assert.rejects(db.run("INSERT INTO users(emp_code, name, email, password_hash, role) VALUES ('A2', 'A2', 'a2@x.com', 'x', 'admin')"));
+  // Forgotten password: the developer sets a new one, the administrator must change it at next sign-in
+  const r = await dev.post('/dev/admin-account/reset-password', { password: 'Temp-Admin-Pass-77' });
+  assert.equal(r.status, 200);
+  assert.equal((await admin.get('/admin/employees')).status, 401, 'old sessions are signed out');
+  const again = client();
+  const li = await again.post('/auth/login', { email: 'admin@hudoor.local', password: 'Temp-Admin-Pass-77' });
+  assert.equal(li.status, 200); assert.equal(li.body.must_change_password, true);
+  assert.equal((await again.post('/auth/change-password', { current_password: 'Temp-Admin-Pass-77', new_password: 'Hudoor2026-Admin' })).status, 200);
+  assert.equal((await dev.patch('/dev/admin-account', { name: 'Ahmed Fathy (Admin)' })).status, 200);
+  assert.ok(await db.get("SELECT 1 FROM audit_logs WHERE action = 'dev.admin_password_reset' AND entity_id = ?", String(me)));
+  await db.run('UPDATE users SET password_hash = ?, name = ? WHERE id = ?', require('../server/lib/security').hashPassword('Hudoor2026'), 'Ahmed Fathy', me);
+});
+
+test('a forgotten employee password is reset by a manager; the employee must change it at next sign-in', async () => {
+  const hr = await login('hr@hudoor.local');
+  const target = await uid('mariam@hudoor.local');
+  const r = await hr.post(`/admin/employees/${target}/reset-password`, { password: 'Mariam-Temp-2026' });
+  assert.equal(r.status, 200); assert.equal(r.body.temporary_password, 'Mariam-Temp-2026');
+  const c = client();
+  const li = await c.post('/auth/login', { email: 'mariam@hudoor.local', password: 'Mariam-Temp-2026' });
+  assert.equal(li.status, 200); assert.equal(li.body.must_change_password, true);
+  assert.equal((await c.post('/auth/change-password', { current_password: 'Mariam-Temp-2026', new_password: 'Mariam-Own-2026' })).status, 200);
+  await db.run('UPDATE users SET password_hash = ? WHERE id = ?', require('../server/lib/security').hashPassword('Hudoor2026'), target);
+});
+
+test('the developer can delete any record, only with a reason, and a full copy is kept', async () => {
+  const dev = await login('dev@hudoor.local');
+  const admin = await login('admin@hudoor.local');
+  // A throwaway employee with linked records
+  const tmp = await db.insert("INSERT INTO users(emp_code, name, email, password_hash, role) VALUES ('TMP-1', 'Temp Person', 'tmp1@x.com', 'secret-hash-value', 'employee')");
+  const pen = await db.insert("INSERT INTO penalties(user_id, date, rule, reason, days) VALUES (?, '2026-01-05', 'manual', 'x', 1)", tmp);
+  // Only the developer
+  assert.equal((await admin.post('/dev/records/delete', { table: 'penalties', id: pen, reason: 'cleanup test' })).status, 403);
+  // A reason is required
+  assert.equal((await dev.post('/dev/records/delete', { table: 'penalties', id: pen })).status, 400);
+  assert.equal((await dev.post('/dev/records/delete', { table: 'penalties', id: pen, reason: 'x' })).status, 400);
+  // Unknown / protected tables are refused
+  assert.equal((await dev.post('/dev/records/preview', { table: 'deleted_records', id: 1 })).body.error, 'invalid_table');
+  assert.equal((await dev.post('/dev/records/preview', { table: 'users; drop table users', id: 1 })).body.error, 'invalid_table');
+  // Preview shows what goes with it
+  const pv = await dev.post('/dev/records/preview', { table: 'users', id: tmp });
+  assert.equal(pv.status, 200, JSON.stringify(pv.body));
+  assert.equal(pv.body.row.password_hash, undefined, 'password hashes are never shown or kept');
+  const del = await dev.post('/dev/records/delete', { table: 'users', id: tmp, reason: 'Test account created by mistake' });
+  assert.equal(del.status, 200, JSON.stringify(del.body));
+  assert.equal(await db.get('SELECT 1 FROM users WHERE id = ?', tmp), undefined);
+  const copies = await db.all('SELECT * FROM deleted_records WHERE batch = ? ORDER BY is_main DESC', del.body.batch);
+  assert.equal(copies[0].table_name, 'users'); assert.equal(copies[0].reason, 'Test account created by mistake');
+  assert.equal(copies[0].deleted_by, await uid('dev@hudoor.local'));
+  assert.equal(copies[0].data.password_hash, undefined);
+  assert.equal(copies[0].data.email, 'tmp1@x.com');
+  if (await db.get("SELECT 1 FROM pg_constraint WHERE conname LIKE 'penalties_user_id%' AND confdeltype = 'c'")) {
+    assert.ok(copies.some(x => x.table_name === 'penalties' && x.record_id === String(pen)), 'linked penalty copied too');
+  }
+  assert.ok(await db.get("SELECT 1 FROM audit_logs WHERE action = 'dev.record_deleted' AND entity_id = ?", String(tmp)));
+  // The archive is listed and readable
+  const arch = await dev.get('/dev/records/deleted');
+  assert.ok(arch.body.items.some(x => x.batch === del.body.batch));
+  assert.equal((await dev.get('/dev/records/deleted/' + del.body.batch)).body.items.length, copies.length);
+  // The developer cannot delete their own account
+  assert.equal((await dev.post('/dev/records/delete', { table: 'users', id: await uid('dev@hudoor.local'), reason: 'remove myself' })).status, 403);
 });
 
 test('the system administrator sets each person\'s permissions; only the admin sets up the basics', async () => {

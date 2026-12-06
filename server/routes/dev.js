@@ -13,6 +13,7 @@ const { audit } = require('../lib/audit');
 const { notFound } = require('../lib/errors');
 
 const r = express.Router();
+r.use(require('./dev-records'));
 const started = Date.now();
 
 r.get('/health', async (_req, res) => {

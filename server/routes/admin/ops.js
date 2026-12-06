@@ -37,7 +37,7 @@ r.get('/overview', async (req, res) => {
   const flagged = (await db.get(`SELECT COUNT(*) n FROM attendance a JOIN users u ON u.id = a.user_id WHERE a.date = ? AND a.flags != '[]' AND ${f.sql}`, today, ...f.params)).n;
   const pendingReq = (await db.get(`SELECT COUNT(*) n FROM requests r JOIN users u ON u.id = r.user_id WHERE r.status='pending' AND u.id != ? AND ${f.sql}`, req.user.id, ...f.params)).n;
   const pendingDev = (await db.get(`SELECT COUNT(*) n FROM devices d JOIN users u ON u.id = d.user_id WHERE d.status='pending' AND ${f.sql}`, ...f.params)).n;
-  const headcount = (await db.get(`SELECT COUNT(*) n FROM users u WHERE u.status='active' AND u.role != 'developer' AND ${f.sql}`, ...f.params)).n;
+  const headcount = (await db.get(`SELECT COUNT(*) n FROM users u WHERE u.status='active' AND u.role NOT IN ('admin','developer') AND ${f.sql}`, ...f.params)).n;
   const arrived = (by.present || 0) + (by.late || 0) + (by.remote || 0);
   // 14-day trend
   const from = T.addDays(today, -13);
@@ -59,10 +59,10 @@ r.get('/overview', async (req, res) => {
       .map(x => ({ ...x, flags: JSON.parse(x.flags) })),
     locations: await db.all('SELECT id, name, lat, lng, radius_m FROM locations WHERE active = 1'),
     alerts: {
-      contracts_ending: await db.all(`SELECT u.id, u.name, u.contract_type, u.contract_end_date FROM users u WHERE u.status='active' AND u.contract_end_date IS NOT NULL
+      contracts_ending: await db.all(`SELECT u.id, u.name, u.contract_type, u.contract_end_date FROM users u WHERE u.status='active' AND u.role NOT IN ('admin','developer') AND u.contract_end_date IS NOT NULL
         AND u.contract_end_date <= ? AND ${f.sql} ORDER BY u.contract_end_date`, T.addDays(today, 45), ...f.params),
       pending_pay_items: can(req.user, 'pay_items.approve') ? (await db.get("SELECT COUNT(*) n FROM payroll_adjustments WHERE status='pending'")).n : 0,
-      unscheduled: await db.all(`SELECT u.id, u.name FROM users u WHERE u.status='active' AND u.role != 'developer' AND ${f.sql}
+      unscheduled: await db.all(`SELECT u.id, u.name FROM users u WHERE u.status='active' AND u.role NOT IN ('admin','developer') AND ${f.sql}
         AND NOT EXISTS (SELECT 1 FROM schedules s WHERE s.user_id = u.id AND s.date BETWEEN ? AND ?)`, ...f.params, today, T.addDays(today, 7)),
     },
   });
@@ -410,8 +410,8 @@ r.post('/broadcast', requirePerm('broadcast.send'), validate(z.object({
   title: z.string().trim().min(2).max(200), body: z.string().max(1000).optional(), department_id: z.number().int().positive().optional(),
 })), async (req, res) => {
   const users = req.body.department_id
-    ? await db.all("SELECT id FROM users WHERE status='active' AND department_id = ?", req.body.department_id)
-    : await db.all("SELECT id FROM users WHERE status='active'");
+    ? await db.all("SELECT id FROM users WHERE status='active' AND role NOT IN ('admin','developer') AND department_id = ?", req.body.department_id)
+    : await db.all("SELECT id FROM users WHERE status='active' AND role NOT IN ('admin','developer')");
   await db.tx(async () => { for (const u of users) await notify(u.id, req.body.title, req.body.body); });
   await audit(req, 'broadcast', 'notification', null, { n: users.length, title: req.body.title });
   res.json({ ok: true, sent: users.length });

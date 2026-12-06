@@ -59,8 +59,13 @@ const requirePerm = (...perms) => (req, _res, next) => {
   return perms.some(p => mine.has(p)) ? next() : next(forbidden());
 };
 /** The admin panel is open to anyone with at least one permission. */
+/** The employee app (attendance, requests, my pay…) is for employees only, not for the system accounts. */
+const requireStaff = (req, _res, next) => {
+  const { isStaff } = require('../lib/perms');
+  return isStaff(req.user) ? next() : next(forbidden('This account is a system account, not an employee'));
+};
 const requirePanel = (req, _res, next) => {
   const { permsOf, isAdmin } = require('../lib/perms');
   return (isAdmin(req.user) || permsOf(req.user).size) ? next() : next(forbidden());
 };
-module.exports = { loadUser, requireAuth, requireRole, requirePerm, requirePanel, createSession, clearSession, RANK };
+module.exports = { loadUser, requireAuth, requireRole, requirePerm, requirePanel, requireStaff, createSession, clearSession, RANK };

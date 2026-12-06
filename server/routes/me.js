@@ -110,7 +110,7 @@ r.get('/directory', validate(z.object({ q: z.string().max(80).optional() }), 'qu
       EXISTS (SELECT 1 FROM schedules s WHERE s.user_id = u.id AND s.date = ?) AS scheduled,
       EXISTS (SELECT 1 FROM requests r WHERE r.user_id = u.id AND r.type = 'leave' AND r.status = 'approved' AND r.start_date <= ? AND r.end_date >= ?) AS on_leave
     FROM users u LEFT JOIN departments d ON d.id = u.department_id
-    WHERE u.status = 'active' AND u.role != 'developer' AND (u.name ILIKE ? OR u.title ILIKE ? OR d.name ILIKE ? OR d.name_ar ILIKE ?)
+    WHERE u.status = 'active' AND u.role NOT IN ('admin','developer') AND (u.name ILIKE ? OR u.title ILIKE ? OR d.name ILIKE ? OR d.name_ar ILIKE ?)
     ORDER BY u.name LIMIT 500`, today, today, today, today, today, today, q, q, q, q);
   for (const u of items) {
     u.presence = u.on_leave ? 'on_leave'

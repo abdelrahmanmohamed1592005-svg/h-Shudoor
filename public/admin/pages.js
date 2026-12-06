@@ -405,7 +405,12 @@ export async function employee({ outlet, params }) {
     ], d.recent, { rowAttrs: (a) => html`class="clickable" data-action="att" data-id="${a.id}"` })}</section>`);
   onAction(outlet, {
     edit: () => employeeForm(u, lk),
-    reset: async () => { if (!(await confirmBox(t('Reset the password? The employee will be signed out.'), { danger: true }))) return; const r = await api(`/admin/employees/${u.id}/reset-password`, { method: 'POST' }); showPassword(u.email, r.temporary_password); },
+    reset: () => formModal(t('Reset password'), [
+      { name: 'password', label: t('New password (leave empty to generate)'), type: 'text', optional: true, dir: 'ltr', help: t('The employee will be signed out and must choose their own password at next sign-in.') },
+    ], {}, async (v, m) => {
+      const r = await api(`/admin/employees/${u.id}/reset-password`, { method: 'POST', body: v.password ? { password: v.password } : {} });
+      m.close(); showPassword(u.email, r.temporary_password); return false;
+    }),
     unlock: async () => { await api(`/admin/employees/${u.id}/unlock`, { method: 'POST' }); toast(t('Unlocked'), 'ok'); reload(); },
     revokeall: async () => { const r = await api(`/admin/employees/${u.id}/revoke-sessions`, { method: 'POST' }); toast(`${r.revoked} ${t('sessions ended')}`, 'ok'); reload(); },
     dev: async (el) => { if (el.dataset.s === 'deleted' && !(await confirmBox(t('Delete this device?'), { danger: true }))) return; await api(`/admin/employees/${u.id}/devices/${el.dataset.id}`, { method: 'POST', body: { status: el.dataset.s } }); reload(); },

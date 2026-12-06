@@ -12,14 +12,14 @@ async function boot() {
     if (r.user.role !== 'developer') { mount(root, html`<div class="empty error">Developer role required. <a href="/app/">Back</a></div>`); return; }
     if (r.user.must_change_password) { location.href = '/app/'; return; }
   } catch (e) { if (e instanceof ApiError && e.status === 401) location.href = '/app/'; else mount(root, html`<div class="empty error">${e.message}</div>`); return; }
-  const nav = [['', 'Health', 'activity'], ['errors', 'Errors', 'bug'], ['audit', 'Audit', 'shield'], ['sessions', 'Sessions', 'key'], ['jobs', 'Jobs', 'play'],
+  const nav = [['admin-account', 'مدير النظام', 'shield'], ['delete', 'مسح سجل', 'trash'], ['deleted', 'أرشيف المحذوفات', 'database'], ['', 'Health', 'activity'], ['errors', 'Errors', 'bug'], ['audit', 'Audit', 'shield'], ['sessions', 'Sessions', 'key'], ['jobs', 'Jobs', 'play'],
     ['backups', 'Backups', 'database'], ['settings', 'Settings JSON', 'settings'], ['sql', 'SQL (read-only)', 'terminal'], ['api', 'API map', 'code']];
   mount(root, html`<div class="wrap"><aside class="side"><h2>${icon('terminal', 20)} Dev Console</h2>
     ${nav.map(([p, l, i]) => html`<a href="#/${p}" data-nav="${p}">${icon(i, 18)} ${l}</a>`)}
-    <a href="/admin/">${icon('shield', 18)} Admin panel</a><a href="/app/">${icon('phone', 18)} Employee app</a></aside><main class="main" id="view"></main></div>`);
+    <a href="/admin/">${icon('shield', 18)} Admin panel</a></aside><main class="main" id="view"></main></div>`);
   const view = $('#view');
   const router = createRouter([
-    ['/', health], ['/errors', errors], ['/audit', audit], ['/sessions', sessions], ['/jobs', jobs], ['/backups', backups], ['/settings', settingsJson], ['/sql', sql], ['/api', apiMap],
+    ['/', health], ['/admin-account', adminAccount], ['/delete', deleteRecord], ['/deleted', deletedArchive], ['/errors', errors], ['/audit', audit], ['/sessions', sessions], ['/jobs', jobs], ['/backups', backups], ['/settings', settingsJson], ['/sql', sql], ['/api', apiMap],
   ], { outlet: view, before: (p) => { const k = p.split('/')[1] || ''; $$('[data-nav]').forEach(a => a.classList.toggle('active', a.dataset.nav === k)); mount(view, html`<div class="spinner"></div>`); }, notFound: () => router.navigate('/') });
   window.reload = () => router.go();
   router.go();
@@ -117,3 +117,125 @@ async function apiMap({ outlet }) {
     ${table([['Method', r => html`<code>${r.method}</code>`], ['Path', r => html`<code>${r.path}</code>`], ['Role', r => r.role], ['Description', r => r.desc]], d.items)}`);
 }
 boot();
+
+// ---------------------------------------------------------------- System administrator (only one)
+const field = (name, label, { type = 'text', value = '', req = false, dir = '', ph = '' } = {}) => html`<label class="field"><span>${label}</span>
+  <input class="input" name="${name}" type="${type}" value="${value ?? ''}" ${req ? 'required' : ''} ${dir ? html`dir="${dir}"` : ''} placeholder="${ph}"></label>`;
+const formVals = (f) => Object.fromEntries([...new FormData(f)].map(([k, v]) => [k, String(v).trim()]).filter(([, v]) => v !== ''));
+function showTemp(who, pw) {
+  modal(html`<div dir="rtl"><h3>كلمة السر المؤقتة</h3><p>ابعت كلمة السر دي لـ <b>${who}</b>. أول ما يدخل، السيستم هيطلب منه يختار كلمة سر خاصة بيه.</p>
+    <pre class="mono" dir="ltr">${pw}</pre><button class="btn primary" data-close>تمام</button></div>`);
+}
+async function adminAccount({ outlet }) {
+  const d = await api('/dev/admin-account');
+  const a = d.admin;
+  if (!a) {
+    mount(outlet, html`<div dir="rtl"><h1>مدير النظام</h1>
+      <p class="muted mb">لسه مفيش مدير نظام. مدير النظام حساب واحد بس، ومش موظف (مالوش مرتب ولا حضور). هو اللي بيجهّز أساسيات السيستم، ويضيف المستخدمين، ويحدد صلاحياتهم.</p>
+      <form class="card" id="cf" style="max-width:520px">
+        ${field('name', 'الاسم', { req: true })}${field('email', 'الإيميل', { type: 'email', req: true, dir: 'ltr' })}${field('phone', 'الموبايل', { dir: 'ltr' })}
+        ${field('password', 'كلمة سر أول مرة', { dir: 'ltr', ph: 'سيبها فاضية والسيستم يعمل واحدة' })}
+        <button class="btn primary">إنشاء حساب مدير النظام</button></form></div>`);
+    $('#cf', outlet).onsubmit = async (e) => {
+      e.preventDefault(); const v = formVals(e.target);
+      const r = await api('/dev/admin-account', { method: 'POST', body: v }).catch(err => { toast(err.message, 'error', 6000); });
+      if (r) { showTemp(v.email, r.temporary_password); window.reload(); }
+    };
+    return;
+  }
+  const locked = a.locked_until && new Date(a.locked_until) > new Date();
+  mount(outlet, html`<div dir="rtl"><h1>مدير النظام</h1>
+    <p class="muted mb">مدير النظام حساب واحد بس، ومش موظف. هو اللي بيضيف المستخدمين ويحدد صلاحياتهم. أي تعديل عليه بيتعمل من هنا بس، وبيتسجّل في سجل العمليات.</p>
+    ${d.count > 1 ? html`<div class="card err mb">تنبيه: فيه ${d.count} حسابات مدير نظام في قاعدة البيانات. لازم يفضل واحد بس: امسح الزيادة من صفحة "مسح سجل".</div>` : ''}
+    <div class="card mb" style="max-width:620px">
+      <div class="grid" style="grid-template-columns:1fr 1fr">
+        <div><small class="muted">الاسم</small><div><b>${a.name}</b></div></div>
+        <div><small class="muted">الإيميل</small><div dir="ltr" style="text-align:right">${a.email}</div></div>
+        <div><small class="muted">الحالة</small><div>${a.status === 'active' ? html`<span class="ok">شغّال</span>` : html`<span class="err">موقوف</span>`}${locked ? html` · <span class="err">مقفول من كتر المحاولات الغلط</span>` : ''}</div></div>
+        <div><small class="muted">آخر دخول</small><div>${a.last_login_at ? fmtDateTime(a.last_login_at) : 'لسه مادخلش'}</div></div>
+        ${a.must_change_password ? html`<div style="grid-column:1/-1" class="muted">لازم يغيّر كلمة السر أول ما يدخل.</div>` : ''}
+      </div></div>
+    <div class="row gap" style="flex-wrap:wrap">
+      <button class="btn ghost" data-action="edit">${icon('pencil', 16)} تعديل البيانات</button>
+      <button class="btn ghost" data-action="reset">${icon('key', 16)} تغيير كلمة السر (لو نسيها)</button>
+      ${locked ? html`<button class="btn ghost" data-action="unlock">فك القفل</button>` : ''}
+      <button class="btn ghost" data-action="status">${a.status === 'active' ? 'إيقاف الحساب' : 'تشغيل الحساب'}</button>
+    </div></div>`);
+  onAction(outlet, {
+    edit: () => {
+      const m = modal(html`<form id="ef" dir="rtl"><h3>تعديل بيانات مدير النظام</h3>
+        ${field('name', 'الاسم', { value: a.name, req: true })}${field('email', 'الإيميل', { type: 'email', value: a.email, req: true, dir: 'ltr' })}${field('phone', 'الموبايل', { value: a.phone, dir: 'ltr' })}
+        <div class="row gap"><button class="btn primary">حفظ</button><button type="button" class="btn ghost" data-close>إلغاء</button></div></form>`);
+      $('#ef', m.el).onsubmit = async (e) => {
+        e.preventDefault(); const v = formVals(e.target);
+        try { await api('/dev/admin-account', { method: 'PATCH', body: { name: v.name, email: v.email, phone: v.phone ?? null } }); m.close(); toast('اتحفظ', 'ok'); window.reload(); } catch (err) { toast(err.message, 'error', 6000); }
+      };
+    },
+    reset: () => {
+      const m = modal(html`<form id="rf" dir="rtl"><h3>تغيير كلمة سر مدير النظام</h3>
+        <p class="muted small">هيخرج من كل الأجهزة، وأول ما يدخل لازم يختار كلمة سر خاصة بيه.</p>
+        ${field('password', 'كلمة السر الجديدة', { dir: 'ltr', ph: 'سيبها فاضية والسيستم يعمل واحدة' })}
+        <div class="row gap"><button class="btn primary">تغيير</button><button type="button" class="btn ghost" data-close>إلغاء</button></div></form>`);
+      $('#rf', m.el).onsubmit = async (e) => {
+        e.preventDefault(); const v = formVals(e.target);
+        try { const r = await api('/dev/admin-account/reset-password', { method: 'POST', body: v }); m.close(); showTemp(a.email, r.temporary_password); window.reload(); } catch (err) { toast(err.message, 'error', 6000); }
+      };
+    },
+    unlock: async () => { await api('/dev/admin-account/unlock', { method: 'POST' }); toast('اتفك القفل', 'ok'); window.reload(); },
+    status: async () => {
+      const off = a.status === 'active';
+      if (!(await confirmBox(off ? 'إيقاف حساب مدير النظام؟ هيخرج من كل الأجهزة ومش هيقدر يدخل.' : 'تشغيل حساب مدير النظام تاني؟', { danger: off }))) return;
+      await api('/dev/admin-account', { method: 'PATCH', body: { status: off ? 'inactive' : 'active' } }); window.reload();
+    },
+  });
+}
+
+// ---------------------------------------------------------------- Delete any record (reason + archived copy)
+async function deleteRecord({ outlet }) {
+  const tb = await api('/dev/records/tables');
+  mount(outlet, html`<div dir="rtl"><h1>مسح سجل</h1>
+    <p class="muted mb">تقدر تمسح أي سجل في السيستم. لازم تكتب السبب، والسيستم بيحتفظ بنسخة كاملة من اللي اتمسح (ومن أي حاجة مرتبطة بيه اتمسحت معاه)، وباسمك. تلاقيهم في "أرشيف المحذوفات".</p>
+    <form class="card mb" id="pf" style="max-width:620px">
+      <label class="field"><span>الجدول</span><select class="input" name="table" required dir="ltr">${tb.items.map(x => html`<option value="${x.name}">${x.name}</option>`)}</select></label>
+      ${field('id', 'رقم السجل (id)', { req: true, dir: 'ltr' })}
+      <button class="btn ghost">اعرض اللي هيتمسح</button></form>
+    <div id="pv"></div></div>`);
+  $('#pf', outlet).onsubmit = async (e) => {
+    e.preventDefault(); const v = formVals(e.target);
+    let p; try { p = await api('/dev/records/preview', { method: 'POST', body: v }); } catch (err) { mount($('#pv', outlet), html`<div class="card err">${err.message}</div>`); return; }
+    const list = (items, fmt) => items.length ? html`<ul>${items.map(x => html`<li>${fmt(x)}</li>`)}</ul>` : html`<p class="muted">مفيش</p>`;
+    mount($('#pv', outlet), html`<div class="card" style="max-width:900px">
+      <h3>السجل</h3><pre dir="ltr">${JSON.stringify(p.row, null, 2)}</pre>
+      <h3 class="mt">هيتمسح معاه (مرتبط بيه)</h3>${list(p.removed, x => html`<span dir="ltr">${x.table}</span>: ${x.count}`)}
+      <h3 class="mt">هيفضل بس هيتشال منه الربط بالسجل ده</h3>${list(p.unlinked, x => html`<span dir="ltr">${x.table}.${x.column}</span>: ${x.count}`)}
+      ${p.blockers.length ? html`<div class="err mt"><b>مينفعش يتمسح دلوقتي:</b> فيه سجلات تانية معتمدة عليه، لازم تمسحها أو تغيّرها الأول:
+        ${list(p.blockers, x => html`<span dir="ltr">${x.table}.${x.column}</span>: ${x.count}`)}</div>`
+      : html`<form id="df" class="mt"><label class="field"><span>سبب المسح (إجباري)</span><textarea class="input" name="reason" required minlength="5" maxlength="500"></textarea></label>
+        <button class="btn danger">${icon('trash', 16)} امسح</button></form>`}</div>`);
+    const df = $('#df', outlet);
+    if (df) df.onsubmit = async (ev) => {
+      ev.preventDefault();
+      const total = 1 + p.removed.reduce((n, x) => n + x.count, 0);
+      if (!(await confirmBox(`هيتمسح ${total} سجل. متأكد؟`, { danger: true }))) return;
+      try {
+        const r = await api('/dev/records/delete', { method: 'POST', body: { ...v, reason: formVals(df).reason } });
+        toast(`اتمسح، ونسخة منه في الأرشيف (${r.removed + 1} سجل)`, 'ok'); mount($('#pv', outlet), '');
+      } catch (err) { toast(err.message, 'error', 8000); }
+    };
+  };
+}
+
+async function deletedArchive({ outlet }) {
+  const d = await api('/dev/records/deleted');
+  mount(outlet, html`<div dir="rtl"><h1>أرشيف المحذوفات</h1>
+    <p class="muted mb">كل حاجة اتمسحت: اتمسحت إمتى، ومين مسحها، وليه. الأرشيف ده محدش يقدر يمسح منه.</p>
+    ${table([['التاريخ', x => fmtDateTime(x.created_at)], ['الجدول', x => html`<span dir="ltr">${x.table_name}</span>`], ['رقم السجل', x => x.record_id],
+      ['مرتبط اتمسح معاه', x => x.linked], ['مسحه', x => x.deleted_by_name], ['السبب', x => x.reason], ['', x => html`<button class="btn ghost sm" data-action="view" data-b="${x.batch}">عرض</button>`]], d.items)}</div>`);
+  onAction(outlet, {
+    view: async (el) => {
+      const r = await api('/dev/records/deleted/' + el.dataset.b);
+      modal(html`<div dir="rtl"><h3>نسخة من اللي اتمسح</h3>${r.items.map(x => html`<div class="mt"><b dir="ltr">${x.table_name} #${x.record_id}</b>${x.is_main ? ' (السجل الأساسي)' : ''}
+        <pre dir="ltr">${JSON.stringify(x.data, null, 2)}</pre></div>`)}<button class="btn primary" data-close>قفل</button></div>`, { wide: true });
+    },
+  });
+}

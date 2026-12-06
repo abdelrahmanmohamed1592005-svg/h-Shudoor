@@ -108,7 +108,7 @@ async function generate(month, actorId) {
     await db.run('DELETE FROM payslips WHERE run_id = ?', run.id);
     const { from, to } = T.monthBounds(month);
     // Everyone active, plus anyone deactivated during the month (final settlement).
-    const users = await db.all(`SELECT * FROM users WHERE role != 'developer' AND (hire_date IS NULL OR hire_date <= ?)
+    const users = await db.all(`SELECT * FROM users WHERE role NOT IN ('admin','developer') AND (hire_date IS NULL OR hire_date <= ?)
       AND (status = 'active' OR EXISTS (SELECT 1 FROM attendance a WHERE a.user_id = users.id AND a.date BETWEEN ? AND ?))`, to, from, to);
     for (const u of users) {
       const s = await computeFor(u, month);

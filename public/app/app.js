@@ -18,6 +18,9 @@ async function boot() {
     ME = r.user; COMPANY = r.company; FEATURES = r.features; setTz(r.timezone);
     document.title = `${COMPANY.name} — ${ME.name}`;
     if (ME.must_change_password) return renderChangePassword(true);
+    // System accounts are not employees: they have no employee app.
+    if (ME.role === 'admin') return location.replace('/admin/');
+    if (ME.role === 'developer') return location.replace('/dev/');
     renderShell();
   } catch (e) {
     if (e instanceof ApiError && e.status === 401) return renderLogin();

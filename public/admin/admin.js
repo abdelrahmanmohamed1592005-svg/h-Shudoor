@@ -42,7 +42,7 @@ function shell() {
       <div class="brand"><div class="brand-logo">${S.company.logo_text || 'H&S'}</div><div><b>${getLang() === 'ar' ? S.company.name_ar || S.company.name : S.company.name}</b><small>${t('Admin panel')}</small></div></div>
       <nav>${NAV.filter(n => allowed(n[3])).map(([p, l, ic]) => html`<a href="#/${p}" data-nav="${p}">${icon(ic, 20)}<span>${t(l)}</span><em class="nav-count" data-count="${p}"></em></a>`)}</nav>
       <div class="side-foot">
-        <a href="/app/" class="side-link">${icon('phone', 18)} ${t('Employee app')}</a>
+        ${!['admin', 'developer'].includes(S.me.role) ? html`<a href="/app/" class="side-link">${icon('phone', 18)} ${t('Employee app')}</a>` : ''}
         ${S.me.role === 'developer' ? html`<a href="/dev/" class="side-link">${icon('terminal', 18)} ${t('Developer console')}</a>` : ''}
       </div>
     </aside>
@@ -53,12 +53,22 @@ function shell() {
         <div class="row gap">
           <button class="btn ghost sm" id="lang">${icon('globe', 16)} ${getLang() === 'ar' ? 'EN' : 'ع'}</button>
           <div class="row gap-s me-chip">${avatar(S.me)}<div class="hide-sm"><b class="small">${S.me.name}</b><div class="tiny muted">${t(S.me.role)}</div></div></div>
+          <button class="icon-btn" id="mypw" title="${t('Change my password')}">${icon('key', 20)}</button>
           <button class="icon-btn" id="logout" title="${t('Log out')}">${icon('logout', 20, 'flip-rtl')}</button>
         </div>
       </header>
       <main id="view" class="content"></main>
     </div></div>`);
   $('#lang').onclick = () => { setLang(getLang() === 'ar' ? 'en' : 'ar'); shell(); };
+  $('#mypw').onclick = () => formModal(t('Change my password'), [
+    { name: 'current_password', label: t('Current password'), type: 'password', required: true, dir: 'ltr' },
+    { name: 'new_password', label: t('New password'), type: 'password', required: true, dir: 'ltr' },
+    { name: 'confirm', label: t('Confirm new password'), type: 'password', required: true, dir: 'ltr' },
+  ], {}, async (v) => {
+    if (v.new_password !== v.confirm) throw new Error(t('The two passwords do not match'));
+    await api('/auth/change-password', { method: 'POST', body: { current_password: v.current_password, new_password: v.new_password } });
+    return t('Password changed');
+  });
   $('#logout').onclick = async () => { await api('/auth/logout', { method: 'POST' }); location.href = '/app/'; };
   $('#burger').onclick = () => $('#side').classList.toggle('open');
   const view = $('#view');

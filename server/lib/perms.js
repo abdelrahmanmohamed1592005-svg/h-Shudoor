@@ -43,6 +43,11 @@ const ROLE_DEFAULTS = {
 
 /** The system administrator (or developer): all permissions plus the system basics. */
 const isAdmin = (user) => user?.role === 'admin' || user?.role === 'developer';
+/** The system administrator and the developer are system accounts, not employees (no pay, attendance or leave). */
+const SYSTEM_ROLES = ['admin', 'developer'];
+const isStaff = (user) => !!user && !SYSTEM_ROLES.includes(user.role);
+/** SQL condition for "is an employee"; pass the table alias if any. */
+const staffSql = (alias = '') => `${alias ? alias + '.' : ''}role NOT IN ('admin','developer')`;
 
 /** Effective permissions: the admin's custom choice for this person, or the role's defaults. */
 function permsOf(user) {
@@ -61,4 +66,4 @@ async function holders(...perms) {
   return users.filter(u => { const p = permsOf(u); return perms.every(x => p.has(x)); }).map(u => u.id);
 }
 
-module.exports = { PERMISSIONS, KEYS, ROLE_DEFAULTS, isAdmin, permsOf, can, holders };
+module.exports = { PERMISSIONS, KEYS, ROLE_DEFAULTS, isAdmin, isStaff, staffSql, SYSTEM_ROLES, permsOf, can, holders };
